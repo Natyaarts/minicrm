@@ -375,7 +375,7 @@ class StudentViewSet(viewsets.ModelViewSet):
     queryset = Student.objects.all()
     serializer_class = StudentSerializer
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
-    search_fields = ['first_name', 'last_name', 'crm_student_id', 'mobile', 'email']
+    search_fields = ['first_name', 'last_name', 'crm_student_id', 'mobile', 'email', 'campaign__name']
     ordering_fields = ['created_at', 'id']
     permission_classes = [DynamicRolePermission]
     module_name = 'SALES'
@@ -718,7 +718,10 @@ class StudentViewSet(viewsets.ModelViewSet):
             elif assigned_to == 'assigned':
                 qs = qs.filter(assigned_to__isnull=False)
             else:
-                qs = qs.filter(assigned_to_id=assigned_to)
+                try:
+                    qs = qs.filter(assigned_to_id=int(assigned_to))
+                except (ValueError, TypeError):
+                    qs = qs.none()
 
         contacted = self.request.query_params.get('contacted')
         if contacted in ('true', 'false'):
@@ -736,8 +739,12 @@ class StudentViewSet(viewsets.ModelViewSet):
 
         fresh = self.request.query_params.get('fresh')
         if fresh == 'true':
-            from crm.utils import get_new_stage_values
-            qs = qs.filter(lead_status__in=get_new_stage_values())
+            from crm.utils import get_new_stage_values, get_converted_stage_values, get_dropped_stage_values
+            qs = (
+                qs.exclude(lead_status__in=get_converted_stage_values())
+                .exclude(lead_status__in=get_dropped_stage_values())
+                .filter(lead_status__in=get_new_stage_values())
+            )
 
         has_pending_tasks = self.request.query_params.get('has_pending_tasks')
         if has_pending_tasks == 'true':
@@ -749,21 +756,12 @@ class StudentViewSet(viewsets.ModelViewSet):
         new_only = self.request.query_params.get('new_only')
         pipeline_only = self.request.query_params.get('pipeline_only')
         if new_only == 'true' or pipeline_only == 'true':
-            new_stage_identifiers = ['NEW', 'New Lead', 'new']
-            try:
-                from crm.models import PipelineStage
-                first_stages = PipelineStage.objects.filter(Q(name__icontains='new') | Q(order=1)).values_list('id', flat=True)
-                for sid in first_stages:
-                    new_stage_identifiers.append(str(sid))
-            except Exception:
-                pass
-            
+            from crm.utils import get_new_stage_values
+            new_stage_identifiers = get_new_stage_values()
             if new_only == 'true':
-                from django.db.models import Q
-                qs = qs.filter(Q(lead_status__in=new_stage_identifiers) | Q(lead_status__iexact='NEW') | Q(lead_status__iexact='New Lead'))
+                qs = qs.filter(lead_status__in=new_stage_identifiers)
             elif pipeline_only == 'true':
-                from django.db.models import Q
-                qs = qs.exclude(Q(lead_status__in=new_stage_identifiers) | Q(lead_status__iexact='NEW') | Q(lead_status__iexact='New Lead'))
+                qs = qs.exclude(lead_status__in=new_stage_identifiers)
             
         assigned_only = self.request.query_params.get('assigned_only')
         if assigned_only == 'true':
@@ -782,11 +780,17 @@ class StudentViewSet(viewsets.ModelViewSet):
             
         program = self.request.query_params.get('program')
         if program:
-            qs = qs.filter(program_type_id=program)
+            try:
+                qs = qs.filter(program_type_id=int(program))
+            except (ValueError, TypeError):
+                qs = qs.none()
 
         teacher_id = self.request.query_params.get('teacher_id')
         if teacher_id:
-            qs = qs.filter(batch__teacher_id=teacher_id)
+            try:
+                qs = qs.filter(batch__teacher_id=int(teacher_id))
+            except (ValueError, TypeError):
+                qs = qs.none()
 
         fee_status = self.request.query_params.get('fee_status')
         if fee_status:
@@ -815,6 +819,9 @@ class StudentViewSet(viewsets.ModelViewSet):
         if lead_status:
             if lead_status.upper() == 'DUPLICATE':
                 pass  # Already isolated above
+            elif str(lead_status).startswith('unresolved_'):
+                raw_unresolved = str(lead_status)[len('unresolved_'):]
+                qs = qs.filter(lead_status=raw_unresolved)
             else:
                 from crm.utils import resolve_stage_filter_values
                 resolved_values = resolve_stage_filter_values(lead_status)
@@ -825,11 +832,17 @@ class StudentViewSet(viewsets.ModelViewSet):
 
         sub_program = self.request.query_params.get('sub_program')
         if sub_program:
-            qs = qs.filter(sub_program_id=sub_program)
+            try:
+                qs = qs.filter(sub_program_id=int(sub_program))
+            except (ValueError, TypeError):
+                qs = qs.none()
 
         batch = self.request.query_params.get('batch')
         if batch:
-            qs = qs.filter(batch_id=batch)
+            try:
+                qs = qs.filter(batch_id=int(batch))
+            except (ValueError, TypeError):
+                qs = qs.none()
 
         course = self.request.query_params.get('course')
         if course:

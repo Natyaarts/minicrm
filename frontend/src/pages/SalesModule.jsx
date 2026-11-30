@@ -80,6 +80,7 @@ const SalesModule = () => {
     const [selectedProgram, setSelectedProgram] = useState('');
     const [selectedSubProgram, setSelectedSubProgram] = useState('');
     const [selectedCourse, setSelectedCourse] = useState('');
+    const [selectedCampaignFilter, setSelectedCampaignFilter] = useState('');
     const [selectedStageFilter, setSelectedStageFilter] = useState('');
     const [selectedAssigneeFilter, setSelectedAssigneeFilter] = useState('');
     const [selectedContactedFilter, setSelectedContactedFilter] = useState('');
@@ -526,10 +527,11 @@ const SalesModule = () => {
             if (selectedProgram) params.append('program', selectedProgram);
             if (selectedSubProgram) params.append('sub_program', selectedSubProgram);
             if (selectedCourse) params.append('course', selectedCourse);
+            if (selectedCampaignFilter) params.append('campaign_id', selectedCampaignFilter);
             if (selectedStageFilter) params.append('lead_status', selectedStageFilter);
             if (selectedAssigneeFilter && selectedStageFilter !== 'DUPLICATE') params.append('assigned_to', selectedAssigneeFilter);
             if (selectedContactedFilter) params.append('contacted', selectedContactedFilter);
-            if (hideConverted && !searchTerm) params.append('hide_converted', 'true');
+            if (hideConverted && !selectedStageFilter) params.append('hide_converted', 'true');
             if (salesSectionFilter && salesSectionFilter !== 'ALL') params.append('sales_section', salesSectionFilter);
             const startDateParam = searchParams.get('start_date');
             const endDateParam = searchParams.get('end_date');
@@ -678,10 +680,11 @@ const SalesModule = () => {
             if (selectedProgram) params.append('program', selectedProgram);
             if (selectedSubProgram) params.append('sub_program', selectedSubProgram);
             if (selectedCourse) params.append('course', selectedCourse);
+            if (selectedCampaignFilter) params.append('campaign_id', selectedCampaignFilter);
             if (selectedStageFilter) params.append('lead_status', selectedStageFilter);
             if (selectedAssigneeFilter && selectedStageFilter !== 'DUPLICATE') params.append('assigned_to', selectedAssigneeFilter);
             if (selectedContactedFilter) params.append('contacted', selectedContactedFilter);
-            if (hideConverted && !searchTerm) params.append('hide_converted', 'true');
+            if (hideConverted && !selectedStageFilter) params.append('hide_converted', 'true');
             if (salesSectionFilter && salesSectionFilter !== 'ALL') params.append('sales_section', salesSectionFilter);
             const startDateParam = searchParams.get('start_date');
             const endDateParam = searchParams.get('end_date');
@@ -720,13 +723,13 @@ const SalesModule = () => {
             }, 500);
             return () => clearTimeout(timer);
         }
-    }, [activeTab, isAuthenticated, isTrashView, studentPage, searchTerm, selectedProgram, selectedSubProgram, selectedCourse, selectedStageFilter, selectedAssigneeFilter, hideConverted, salesSectionFilter, searchParams]);
+    }, [activeTab, isAuthenticated, isTrashView, studentPage, searchTerm, selectedProgram, selectedSubProgram, selectedCourse, selectedCampaignFilter, selectedStageFilter, selectedAssigneeFilter, selectedContactedFilter, hideConverted, salesSectionFilter, searchParams]);
 
     // Reset pagination on mode change
     useEffect(() => {
         setStudentPage(1);
         setSelectedLeadIds([]);
-    }, [isTrashView, searchTerm, selectedProgram, selectedSubProgram, selectedCourse, selectedStageFilter, selectedAssigneeFilter, hideConverted, salesSectionFilter, searchParams]);
+    }, [isTrashView, searchTerm, selectedProgram, selectedSubProgram, selectedCourse, selectedCampaignFilter, selectedStageFilter, selectedAssigneeFilter, selectedContactedFilter, hideConverted, salesSectionFilter, searchParams]);
 
 
     // Handle Program Change UI
@@ -740,10 +743,20 @@ const SalesModule = () => {
         setDynamicFields([]);
         setDynamicValues({});
 
-        // Update URL to be helpful
-        setSearchParams({ program: progId });
+        const newParams = new URLSearchParams(searchParams);
+        if (progId) {
+            newParams.set('program', progId);
+        } else {
+            newParams.delete('program');
+            newParams.delete('p');
+        }
+        newParams.delete('sp');
+        newParams.delete('c');
+        setSearchParams(newParams);
 
-        loadProgramDetails(progId);
+        if (progId) {
+            loadProgramDetails(progId);
+        }
     };
 
 
@@ -757,7 +770,11 @@ const SalesModule = () => {
 
         // Update URL
         const newParams = new URLSearchParams(searchParams);
-        newParams.set('sp', subId);
+        if (subId) {
+            newParams.set('sp', subId);
+        } else {
+            newParams.delete('sp');
+        }
         newParams.delete('c');
         setSearchParams(newParams);
 
@@ -981,7 +998,9 @@ const SalesModule = () => {
         try {
             await api.delete(`students/${id}/`);
             setStudentList(prev => prev.filter(s => s.id !== id));
+            setStudentPagination(prev => ({ ...prev, count: Math.max(0, (prev.count || 0) - 1) }));
             setMessage({ type: 'success', text: 'Moved to trash' });
+            fetchStudents();
         } catch (err) {
             console.error(err);
             setMessage({ type: 'error', text: 'Delete failed' });
@@ -992,7 +1011,9 @@ const SalesModule = () => {
         try {
             await api.post(`students/${id}/restore/`);
             setStudentList(prev => prev.filter(s => s.id !== id));
+            setStudentPagination(prev => ({ ...prev, count: Math.max(0, (prev.count || 0) - 1) }));
             setMessage({ type: 'success', text: 'Application restored' });
+            fetchStudents();
         } catch (err) {
             console.error(err);
         }
@@ -1003,7 +1024,9 @@ const SalesModule = () => {
         try {
             await api.post(`students/${id}/permanent_delete/`);
             setStudentList(prev => prev.filter(s => s.id !== id));
+            setStudentPagination(prev => ({ ...prev, count: Math.max(0, (prev.count || 0) - 1) }));
             setMessage({ type: 'success', text: 'Permanently deleted' });
+            fetchStudents();
         } catch (err) {
             console.error(err);
         }
@@ -1094,9 +1117,8 @@ const SalesModule = () => {
             };
             await api.patch(`students/${editingStudent.id}/`, payload);
 
-            // Re-fetch list to get updated dynamic values
-            const res = await api.get(`students/?is_active=${!isTrashView}`);
-            setStudentList(res.data.results || res.data);
+            // Re-fetch list with all active filters and update pagination count
+            await fetchStudents();
 
             setEditingStudent(null);
             setMessage({ type: 'success', text: 'Application updated' });
@@ -1625,18 +1647,40 @@ const SalesModule = () => {
                                         <option value="REGULAR">Regular</option>
                                     </select>
 
-                                    {(selectedProgram || selectedStageFilter || selectedAssigneeFilter || selectedContactedFilter || (salesSectionFilter && salesSectionFilter !== 'ALL')) && (
+                                    {campaigns.length > 0 && (
+                                        <select value={selectedCampaignFilter} onChange={(e) => setSelectedCampaignFilter(e.target.value)} className={`${TB_SELECT} ${selectedCampaignFilter ? TB_SELECT_ACTIVE : ''}`}>
+                                            <option value="">All Campaigns</option>
+                                            {campaigns
+                                                .filter(c => !salesSectionFilter || salesSectionFilter === 'ALL' || !c.section || c.section === 'BOTH' || c.section.toUpperCase() === salesSectionFilter.toUpperCase())
+                                                .map(c => (
+                                                    <option key={c.id} value={c.id}>{c.name}</option>
+                                                ))}
+                                        </select>
+                                    )}
+
+                                    {(selectedProgram || selectedSubProgram || selectedCourse || selectedCampaignFilter || selectedStageFilter || selectedAssigneeFilter || selectedContactedFilter || searchTerm || searchParams.get('start_date') || searchParams.get('end_date') || (salesSectionFilter && salesSectionFilter !== 'ALL')) && (
                                         <button
                                             onClick={() => {
                                                 setSelectedProgram('');
                                                 setSelectedSubProgram('');
                                                 setSelectedCourse('');
+                                                setSelectedCampaignFilter('');
                                                 setSubPrograms([]);
                                                 setCourses([]);
                                                 setSelectedStageFilter('');
                                                 setSelectedAssigneeFilter('');
                                                 setSelectedContactedFilter('');
                                                 setSalesSectionFilter('');
+                                                setSearchTerm('');
+                                                const newParams = new URLSearchParams(searchParams);
+                                                newParams.delete('program');
+                                                newParams.delete('p');
+                                                newParams.delete('sp');
+                                                newParams.delete('c');
+                                                newParams.delete('start_date');
+                                                newParams.delete('end_date');
+                                                setSearchParams(newParams);
+                                                setStudentPage(1);
                                             }}
                                             className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1 h-9 px-2 text-xs font-semibold text-slate-500 hover:text-rose-600 whitespace-nowrap"
                                         >
@@ -2253,6 +2297,13 @@ const SalesModule = () => {
                                 program={selectedProgram}
                                 subProgram={selectedSubProgram}
                                 course={selectedCourse}
+                                campaignId={selectedCampaignFilter}
+                                stageFilter={selectedStageFilter}
+                                assigneeFilter={selectedAssigneeFilter}
+                                contactedFilter={selectedContactedFilter}
+                                isTrashView={isTrashView}
+                                startDate={searchParams.get('start_date') || ''}
+                                endDate={searchParams.get('end_date') || ''}
                                 searchTerm={searchTerm}
                                 hideConverted={hideConverted}
                                 salesSection={salesSectionFilter}

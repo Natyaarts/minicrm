@@ -317,7 +317,7 @@ const StatLeadsModal = ({ config, onClose, onViewLead, salesSectionFilter, pipel
                     {/* Footer / Pagination */}
                     <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between">
                         <p className="text-xs font-semibold text-slate-500">
-                            Showing page {page} {pagination.count > 0 ? `of ${Math.ceil(pagination.count / 10)}` : ''}
+                            Showing page {page} {pagination.count > 0 ? `of ${Math.ceil(pagination.count / 20)}` : ''} ({pagination.count} total leads)
                         </p>
                         <div className="flex gap-2">
                             <button 

@@ -4,7 +4,21 @@ import api from '../api/axios';
 import { Phone, Mail, FileText, Calendar, Settings, Plus, X, Trash2, UserCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
-const KanbanBoard = ({ program, subProgram, course, searchTerm, hideConverted, salesSection }) => {
+const KanbanBoard = ({
+    program,
+    subProgram,
+    course,
+    campaignId,
+    stageFilter,
+    assigneeFilter,
+    contactedFilter,
+    isTrashView,
+    startDate,
+    endDate,
+    searchTerm,
+    hideConverted,
+    salesSection,
+}) => {
     const { user: authUser } = useAuth();
     const [stages, setStages] = useState([]);
     const [leads, setLeads] = useState([]);
@@ -18,7 +32,21 @@ const KanbanBoard = ({ program, subProgram, course, searchTerm, hideConverted, s
 
     useEffect(() => {
         fetchStagesAndLeads();
-    }, [program, subProgram, course, searchTerm, hideConverted, salesSection]);
+    }, [
+        program,
+        subProgram,
+        course,
+        campaignId,
+        stageFilter,
+        assigneeFilter,
+        contactedFilter,
+        isTrashView,
+        startDate,
+        endDate,
+        searchTerm,
+        hideConverted,
+        salesSection,
+    ]);
 
     const fetchStagesAndLeads = async () => {
         setLoading(true);
@@ -39,13 +67,22 @@ const KanbanBoard = ({ program, subProgram, course, searchTerm, hideConverted, s
             }
             setStages(stageData);
 
-            const params = new URLSearchParams({ is_active: 'true' });
+            const params = new URLSearchParams({
+                is_active: (!isTrashView).toString(),
+                page_size: '10000',
+            });
             if (program) params.append('program', program);
             if (subProgram) params.append('sub_program', subProgram);
             if (course) params.append('course', course);
+            if (campaignId) params.append('campaign_id', campaignId);
+            if (stageFilter) params.append('lead_status', stageFilter);
+            if (assigneeFilter && stageFilter !== 'DUPLICATE') params.append('assigned_to', assigneeFilter);
+            if (contactedFilter) params.append('contacted', contactedFilter);
             if (searchTerm) params.append('search', searchTerm);
-            if (hideConverted) params.append('hide_converted', 'true');
+            if (hideConverted && !stageFilter) params.append('hide_converted', 'true');
             if (salesSection && salesSection !== 'ALL') params.append('sales_section', salesSection);
+            if (startDate) params.append('start_date', startDate);
+            if (endDate) params.append('end_date', endDate);
 
             const res = await api.get(`students/?${params.toString()}`);
             const data = res.data.results || res.data || [];
