@@ -13,6 +13,7 @@ import android.os.Build
 import android.provider.CallLog
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.telecom.TelecomManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
@@ -34,6 +35,12 @@ class CallRecordingModule(reactContext: ReactApplicationContext) : ReactContextB
         private const val PREFS_NAME = "CallRecordings"
         private const val CONSUMED_CALLLOG_KEY = "consumed_calllog_ids"
         private const val MAX_CONSUMED_CALLLOG_IDS = 200
+        // Fix 7: AOSP CallLog TYPE values; anything else is OEM-specific and gets logged when skipped
+        private val KNOWN_CALL_TYPES = setOf(
+            CallLog.Calls.INCOMING_TYPE, CallLog.Calls.OUTGOING_TYPE, CallLog.Calls.MISSED_TYPE,
+            CallLog.Calls.VOICEMAIL_TYPE, CallLog.Calls.REJECTED_TYPE, CallLog.Calls.BLOCKED_TYPE,
+            CallLog.Calls.ANSWERED_EXTERNALLY_TYPE
+        )
 
         // CallLog rows already used by a concluded call. Insertion-ordered so the oldest can be trimmed,
         // persisted in SharedPreferences so a process restart can't reuse a previous call's row.
@@ -57,7 +64,9 @@ class CallRecordingModule(reactContext: ReactApplicationContext) : ReactContextB
         val match: CallLogMatch?,
         val rowsScanned: Int,
         val rowsConsidered: Int,
-        val consumedSkipped: Int
+        val consumedSkipped: Int,
+        // Fix 1: ids of every matching, unconsumed row (only filled in bestOfSession mode)
+        val matchedRowIds: List<Long> = emptyList()
     )
 
     private fun ensureConsumedCallLogLoaded() {
@@ -166,6 +175,48 @@ class CallRecordingModule(reactContext: ReactApplicationContext) : ReactContextB
         } catch (e: Exception) {
             selectFolderPromise = null
             promise.reject("E_FAILED_TO_SHOW_PICKER", e.message)
+        }
+    }
+
+    // Fix 2: true while the phone has any call (any SIM). False on error / missing READ_PHONE_STATE.
+    private fun isInCallNow(): Boolean {
+        return try {
+            if (ContextCompat.checkSelfPermission(reactApplicationContext, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+                false
+            } else {
+                val telecom = reactApplicationContext.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+                telecom?.isInCall ?: false
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "isInCall failed", e)
+            false
+        }
+    }
+
+    @ReactMethod
+    fun isInCall(promise: Promise) {
+        promise.resolve(isInCallNow())
+    }
+
+    // Fix 4: brings the ongoing call's screen to the front without dialing. Resolves false when there is
+    // no active call or it fails (JS then falls back to makeDirectCall).
+    @ReactMethod
+    fun showInCallScreen(promise: Promise) {
+        try {
+            if (!isInCallNow()) {
+                promise.resolve(false)
+                return
+            }
+            val telecom = reactApplicationContext.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+            if (telecom == null) {
+                promise.resolve(false)
+                return
+            }
+            telecom.showInCallScreen(false)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            Log.w(TAG, "showInCallScreen failed", e)
+            promise.resolve(false)
         }
     }
 
@@ -820,7 +871,9 @@ class CallRecordingModule(reactContext: ReactApplicationContext) : ReactContextB
         phoneNumber: String?,
         callStartTimeMs: Long,
         prevSessionEndMs: Long,
-        callDirection: String?
+        callDirection: String?,
+        // Fix 1: scan all matching rows instead of stopping at the newest; prefer the longest connected one
+        bestOfSession: Boolean = false
     ): CallLogQueryResult {
         val cleanTarget = (phoneNumber ?: "").replace(Regex("[^0-9]"), "").takeLast(10)
         val now = System.currentTimeMillis()
@@ -845,10 +898,17 @@ class CallRecordingModule(reactContext: ReactApplicationContext) : ReactContextB
         var rowsConsidered = 0
         var consumedSkipped = 0
         var match: CallLogMatch? = null
+        val matchedRowIds = mutableListOf<Long>() // Fix 1
 
-        reactApplicationContext.contentResolver.query(
+        val cursor = reactApplicationContext.contentResolver.query(
             CallLog.Calls.CONTENT_URI, projection, selection, selectionArgs, sortOrder
-        )?.use { c ->
+        )
+        // Fix 8: a null cursor means the CallLog couldn't be read; report it as an error (JS: unreadable), not "none"
+        if (cursor == null) {
+            Log.w(TAG, "CallLog query returned a null cursor")
+            throw IllegalStateException("CallLog query returned null cursor")
+        }
+        cursor.use { c ->
             val idIdx = c.getColumnIndex(CallLog.Calls._ID)
             val numIdx = c.getColumnIndex(CallLog.Calls.NUMBER)
             val dateIdx = c.getColumnIndex(CallLog.Calls.DATE)
@@ -870,9 +930,8 @@ class CallRecordingModule(reactContext: ReactApplicationContext) : ReactContextB
                                   type == CallLog.Calls.MISSED_TYPE ||
                                   (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && type == CallLog.Calls.REJECTED_TYPE) ||
                                   (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && type == CallLog.Calls.BLOCKED_TYPE)
-                    "OUTGOING" -> type == CallLog.Calls.OUTGOING_TYPE ||
-                                  type == CallLog.Calls.MISSED_TYPE ||
-                                  (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && type == CallLog.Calls.REJECTED_TYPE)
+                    // Fix 7: MISSED / REJECTED are incoming types; an outgoing call is OUTGOING_TYPE only
+                    "OUTGOING" -> type == CallLog.Calls.OUTGOING_TYPE
                     else -> true
                 }
                 val rowClean = num.replace(Regex("[^0-9]"), "").takeLast(10)
@@ -880,6 +939,10 @@ class CallRecordingModule(reactContext: ReactApplicationContext) : ReactContextB
                         rowClean == cleanTarget ||
                         rowClean.endsWith(cleanTarget) ||
                         cleanTarget.endsWith(rowClean)
+                // Fix 7: don't drop OEM-specific TYPE values silently
+                if (!directionMatches && numberMatches && type !in KNOWN_CALL_TYPES) {
+                    Log.i(TAG, "row $rowId skipped: unknown CallLog TYPE $type (dir=$callDirection, date=$callDate, dur=$dur)")
+                }
                 if (!directionMatches || !numberMatches) continue
                 rowsConsidered++
 
@@ -891,12 +954,23 @@ class CallRecordingModule(reactContext: ReactApplicationContext) : ReactContextB
 
                 val isUnconnectedType = type == CallLog.Calls.MISSED_TYPE ||
                     (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && (type == CallLog.Calls.REJECTED_TYPE || type == CallLog.Calls.BLOCKED_TYPE))
-                // Sorted newest first: the first matching row wins
-                match = CallLogMatch(rowId, if (isUnconnectedType || dur <= 0L) 0L else dur, callDate, type)
-                break
+                val candidate = CallLogMatch(rowId, if (isUnconnectedType || dur <= 0L) 0L else dur, callDate, type)
+                if (!bestOfSession) {
+                    // Sorted newest first: the first matching row wins
+                    match = candidate
+                    break
+                }
+                // Fix 1: keep scanning; the longest connected row wins, else the newest 0s row (the first seen)
+                if (rowId != -1L) matchedRowIds.add(rowId)
+                val current = match
+                if (current == null || candidate.durationSec > current.durationSec) match = candidate
             }
         }
-        return CallLogQueryResult(match, rowsScanned, rowsConsidered, consumedSkipped)
+        val chosen = match
+        if (chosen != null) {
+            Log.i(TAG, "lookup dir=$callDirection best=$bestOfSession: matched ${if (bestOfSession) matchedRowIds.size else 1} row(s), chose row ${chosen.rowId} (${chosen.durationSec}s, type ${chosen.type}, date ${chosen.dateMs})")
+        }
+        return CallLogQueryResult(match, rowsScanned, rowsConsidered, consumedSkipped, matchedRowIds)
     }
 
     /**
@@ -909,6 +983,19 @@ class CallRecordingModule(reactContext: ReactApplicationContext) : ReactContextB
      */
     @ReactMethod
     fun findCallLogEntry(phoneNumber: String?, callStartTimeMs: Double, prevSessionEndMs: Double, callDirection: String?, promise: Promise) {
+        resolveCallLogLookup(phoneNumber, callStartTimeMs, prevSessionEndMs, callDirection, false, promise)
+    }
+
+    /**
+     * Fix 1: like findCallLogEntry, but scans every matching row of the session: the longest connected
+     * row wins (else the newest 0s row), and `matchedRowIds` lists all matching rows so JS can consume them.
+     */
+    @ReactMethod
+    fun findCallLogSessionEntry(phoneNumber: String?, callStartTimeMs: Double, prevSessionEndMs: Double, callDirection: String?, promise: Promise) {
+        resolveCallLogLookup(phoneNumber, callStartTimeMs, prevSessionEndMs, callDirection, true, promise)
+    }
+
+    private fun resolveCallLogLookup(phoneNumber: String?, callStartTimeMs: Double, prevSessionEndMs: Double, callDirection: String?, bestOfSession: Boolean, promise: Promise) {
         Thread {
             val out = Arguments.createMap()
             try {
@@ -917,7 +1004,7 @@ class CallRecordingModule(reactContext: ReactApplicationContext) : ReactContextB
                     promise.resolve(out)
                     return@Thread
                 }
-                val result = queryCallLog(phoneNumber, callStartTimeMs.toLong(), prevSessionEndMs.toLong(), callDirection)
+                val result = queryCallLog(phoneNumber, callStartTimeMs.toLong(), prevSessionEndMs.toLong(), callDirection, bestOfSession)
                 out.putInt("rowsScanned", result.rowsScanned)
                 out.putInt("rowsConsidered", result.rowsConsidered)
                 out.putInt("consumedSkipped", result.consumedSkipped)
@@ -928,6 +1015,11 @@ class CallRecordingModule(reactContext: ReactApplicationContext) : ReactContextB
                     out.putDouble("durationSec", m.durationSec.toDouble())
                     out.putDouble("dateMs", m.dateMs.toDouble())
                     out.putInt("type", m.type)
+                    if (bestOfSession) {
+                        val ids = Arguments.createArray()
+                        result.matchedRowIds.forEach { ids.pushDouble(it.toDouble()) }
+                        out.putArray("matchedRowIds", ids)
+                    }
                 } else {
                     out.putString("status", "none")
                 }

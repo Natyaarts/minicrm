@@ -120,6 +120,8 @@ export default function BDEReportScreen() {
     if (item.call_duration && Number(item.call_duration) > 0) {
       return Number(item.call_duration);
     }
+    // Only call rows may carry a duration in their notes; free text on notes/WhatsApp rows is not talk time.
+    if (item.type !== 'CALL') return 0;
     const textToSearch = `${item.notes || ''} ${item.formatted_call_duration || ''}`;
     const colonMatch = textToSearch.match(/(?:Duration:\s*)?(\d+):(\d{2})(?::(\d{2}))?/i);
     if (colonMatch) {
@@ -156,14 +158,13 @@ export default function BDEReportScreen() {
     return parts.join(' ');
   };
 
+  // Always use the backend's all-time metric; the timeline is paginated and only holds the loaded rows.
   const getTotalBdeTalkTime = () => {
-    if (report?.timeline && report.timeline.length > 0) {
-      const sumSec = report.timeline.reduce((acc: number, item: any) => {
-        return acc + parseDurationFromItem(item);
-      }, 0);
-      if (sumSec > 0) return formatDurationSec(sumSec);
+    const totalSec = Number(report?.metrics?.total_call_duration);
+    if (Number.isFinite(totalSec) && totalSec > 0) {
+      return formatDurationSec(Math.floor(totalSec));
     }
-    if (report?.metrics?.formatted_total_call_duration && report.metrics.formatted_total_call_duration !== '0s' && report.metrics.formatted_total_call_duration !== '00:00:00') {
+    if (report?.metrics?.formatted_total_call_duration) {
       return report.metrics.formatted_total_call_duration;
     }
     return '0s';

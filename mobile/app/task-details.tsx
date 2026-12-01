@@ -27,6 +27,8 @@ interface LeadTaskItem {
   mobile: string;
   email: string;
   lead_status: string;
+  lead_stage_id?: number | null;
+  lead_status_display?: string | null;
   campaign?: number | null;
   campaign_name?: string | null;
   program_name: string | null;
@@ -211,7 +213,9 @@ export default function TaskDetailsScreen() {
             </View>
             <View style={styles.statusRow}>
               <View style={styles.statusPill}>
-                <Text style={styles.statusPillText}>{item.lead_status || 'NEW'}</Text>
+                <Text style={styles.statusPillText} numberOfLines={1}>
+                  {item.lead_status_display || item.lead_status || 'New Lead'}
+                </Text>
               </View>
               <View style={styles.campaignPill}>
                 <FontAwesome5 name="bullhorn" size={9} color="#4F46E5" />

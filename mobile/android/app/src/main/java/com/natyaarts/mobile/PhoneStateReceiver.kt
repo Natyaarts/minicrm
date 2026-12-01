@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.telephony.TelephonyManager
+import android.util.Log
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.modules.core.DeviceEventManagerModule
 
@@ -22,6 +23,8 @@ class PhoneStateReceiver : BroadcastReceiver() {
             if (!incomingNumber.isNullOrEmpty()) {
                 ringingNumber = incomingNumber
             }
+            // Fix 2 (logging only): per-SIM extras show whether an IDLE came from the other slot on dual-SIM phones
+            Log.i("calllog", "PHONE_STATE $state subscription=${intent.extras?.get("subscription")} slot=${intent.extras?.get("slot")}")
 
             // Detect Missed Call: transition from RINGING -> IDLE without OFFHOOK
             var isMissedCall = false

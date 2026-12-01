@@ -3,7 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity, SafeAreaView, Dimensions, Pla
 import { Ionicons } from '@expo/vector-icons';
 import * as Notifications from 'expo-notifications';
 import { useLocalSearchParams, router } from 'expo-router';
-import { startNativeRecording, stopNativeRecording, cancelNativeRecording, findRecentRecordingInMappedFolder, markCallSessionEnded, getLastCallSessionEndTimeMs, listenToCallEvents, requestCallPermissions, listenToCallState, makeDirectCall, lookupCallLogEntry, waitForCallLogEntry, markCallLogRowConsumed, isAppFallbackRecording, isSilentAppRecording, deleteAppFallbackRecording, getMappedRecordingFolder, pickAndMapRecordingFolder, type CallLogLookup } from '../src/utils/CallManager';
+import { startNativeRecording, stopNativeRecording, cancelNativeRecording, findRecentRecordingInMappedFolder, markCallSessionEnded, getLastCallSessionEndTimeMs, listenToCallEvents, requestCallPermissions, listenToCallState, makeDirectCall, lookupCallLogEntry, waitForCallLogEntry, markCallLogRowConsumed, isAppFallbackRecording, isSilentAppRecording, deleteAppFallbackRecording, getMappedRecordingFolder, pickAndMapRecordingFolder, isInCall, showInCallScreen, type CallLogLookup } from '../src/utils/CallManager';
 import { generateMobileCallId, queueOfflineCall, markRecordingConsumed, getConsumedRecordings, isRecordingConsumed, uploadCallRecordingAsync, syncPendingRecordings, queuePendingMentorRecording, queuePendingSalesRecording, reserveRecording, releaseRecordingReservation, getReservedRecordings } from '../src/utils/SyncManager';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -29,6 +29,10 @@ const toYMD = (d: Date) =>
 
 
 const { width } = Dimensions.get('window');
+// Fix 3: how long an IDLE waits for a redial (OFFHOOK) before the call is concluded
+const IDLE_GRACE_MS = 6000;
+// Fix 2: how many times (1s apart) an IDLE re-checks isInCall() before it is ignored
+const IDLE_INCALL_RECHECKS = 5;
 
 const Dialpad = () => {
   const { leadId, phone, leadStatus, mode } = useLocalSearchParams();
@@ -100,6 +104,26 @@ const Dialpad = () => {
   const callWindowRef = useRef({ start: 0, end: 0 });
 
   const sawOffhookRef = useRef(false);
+  // Fix 5: previous session's end, fixed when this call was dialled (null = use the current floor)
+  const sessionFloorRef = useRef<number | null>(null);
+  // Fix 3: pending finalize after an IDLE, cancelled by a redial (OFFHOOK) within the grace period
+  const idleGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sessionHadRedialRef = useRef(false);
+  // Fix 9
+  const [isRecheckingCallLog, setIsRecheckingCallLog] = useState(false);
+
+  // Fix 5: the CallLog floor for this session
+  const getSessionFloor = () => sessionFloorRef.current ?? getLastCallSessionEndTimeMs();
+  // Fix 1: the chosen row plus every other matching row of the session
+  const consumableRowIds = (entry: { rowId: number; matchedRowIds?: number[] }) =>
+    Array.from(new Set([entry.rowId, ...(entry.matchedRowIds || [])]));
+  // Fix 3
+  const clearIdleGraceTimer = () => {
+    if (idleGraceTimerRef.current) {
+      clearTimeout(idleGraceTimerRef.current);
+      idleGraceTimerRef.current = null;
+    }
+  };
 
   const isStageMatching = (stage: any, statusVal: any) => {
     if (!stage || statusVal === null || statusVal === undefined || String(statusVal).trim() === '') return false;
@@ -317,20 +341,37 @@ const Dialpad = () => {
 
   // Polls the CallLog (pure reads) for up to ~10s: the phone can write the row a few seconds after hang-up.
   // Stops early when a newer call session was started.
-  const waitForCallLog = (phone: string, startTime: number, prevSessionEndMs: number, sessionId: string) =>
-    waitForCallLogEntry(phone, startTime, prevSessionEndMs, 'OUTGOING', {
+  const waitForCallLog = async (phone: string, startTime: number, prevSessionEndMs: number, sessionId: string) => {
+    const deadline = Date.now() + 10_000;
+    const shouldAbort = () => !!sessionId && activeSessionIdRef.current !== sessionId;
+    let last = await waitForCallLogEntry(phone, startTime, prevSessionEndMs, 'OUTGOING', {
       timeoutMs: 10_000,
-      shouldAbort: () => !!sessionId && activeSessionIdRef.current !== sessionId,
+      shouldAbort,
+      bestOfSession: true, // Fix 1
     });
+    // Fix 3: after a redial, the failed attempt's 0s row can be there before the connected redial's row
+    // is written: keep polling for a connected row until the same deadline
+    while (sessionHadRedialRef.current && last.kind === 'found' && last.entry.durationSec <= 0
+      && Date.now() + 750 <= deadline && !shouldAbort()) {
+      await new Promise(r => setTimeout(r, 750));
+      const next = await lookupCallLogEntry(phone, startTime, prevSessionEndMs, 'OUTGOING', { bestOfSession: true });
+      if (next.kind === 'found') last = next;
+    }
+    return last;
+  };
 
 
   /**
    * Concludes the call and opens Call Review. `prefetched` is a CallLog lookup the caller already made
    * ("Tap to end", the foreground check, resume): it is used as-is instead of querying again.
    */
-  const finalizeCallSession = async (prefetched?: CallLogLookup) => {
+  const finalizeCallSession = async (
+    prefetched?: CallLogLookup,
+    trigger: 'idle' | 'endButton' | 'logAsMissed' | 'foreground' | 'resume' | 'recheck' = 'idle' // logging only
+  ) => {
     if (isFinalizingRef.current) return;
     isFinalizingRef.current = true;
+    clearIdleGraceTimer(); // Fix 3: this call is being concluded now
     sawOffhookRef.current = false; // this call is being concluded; a later IDLE/foreground must not re-run it
     bufferedRecordingPathRef.current = null;
     recordingWindowRef.current = null;
@@ -339,7 +380,9 @@ const Dialpad = () => {
     if (sessionId) updateActiveCall({ status: 'POST_CALL' }, sessionId);
     stopTimer();
     const rawStart = callStartTimeRef.current > 0 ? callStartTimeRef.current : (Date.now() - 5000);
-    const prevSessionEndMs = getLastCallSessionEndTimeMs(); // before stopNativeRecording() moves it
+    // Fix 5: the floor fixed at dial time (falls back to the current one), so nothing that moved it during
+    // the call can push it past this call's CallLog row
+    const prevSessionEndMs = getSessionFloor();
     const startTime = Math.max(rawStart, prevSessionEndMs);
     const callEndMs = Date.now(); // fixed call end for the recording window (not moved by retries)
     const targetPhone = phoneRef.current;
@@ -373,6 +416,9 @@ const Dialpad = () => {
         isConnected = authoritativeDuration > 0;
       }
     }
+    console.log(`[dialpad] finalize trigger=${trigger} start=${startTime} floor=${prevSessionEndMs} callEnd=${callEndMs} lookup=${lookup.kind}`
+      + (lookup.kind === 'found' ? ` row=${lookup.entry.rowId} dur=${lookup.entry.durationSec}s matched=${lookup.entry.matchedRowIds?.length ?? 1}` : '')
+      + (lookup.kind === 'unreadable' ? ` reason=${lookup.reason}` : ''));
     // READ_CALL_LOG off / lookup failed: status unknown. Keep the recording instead of discarding it.
     const callLogUnreadable = lookup.kind === 'unreadable';
     let foundRecording = false;
@@ -488,7 +534,8 @@ const Dialpad = () => {
     // The outcome is decided: consume the CallLog row exactly once (also for a MISSED row), and remember
     // it in the saved session so a resumed Call Review can reuse it.
     if (lookup.kind === 'found') {
-      await markCallLogRowConsumed(lookup.entry.rowId, callEndMs);
+      // Fix 1: consume every row of this session (failed attempts and the chosen one)
+      for (const rowId of consumableRowIds(lookup.entry)) await markCallLogRowConsumed(rowId, callEndMs);
       if (sessionId) updateActiveCall({ callLog: lookup.entry }, sessionId);
     }
 
@@ -537,11 +584,12 @@ const Dialpad = () => {
             // mid-call there is no row yet: do nothing (the IDLE event or the end button finishes it).
             // The lookup is a pure read, so an empty mid-call check can't hide the row later.
             const startMs = callStartTimeRef.current > 0 ? callStartTimeRef.current : Date.now();
-            const lookup = await lookupCallLogEntry(phoneRef.current, startMs, getLastCallSessionEndTimeMs(), 'OUTGOING');
+            // Fix 1/5: whole-session lookup with the floor fixed at dial time
+            const lookup = await lookupCallLogEntry(phoneRef.current, startMs, getSessionFloor(), 'OUTGOING', { bestOfSession: true });
             const stillSameCall = (callStatusRef.current === 'CALLING' || callStatusRef.current === 'ACTIVE') && sawOffhookRef.current;
             if (lookup.kind === 'found' && lookup.entry.durationSec > 0 && stillSameCall) {
               lastBackgroundTimeRef.current = 0;
-              await finalizeCallSession(lookup);
+              await finalizeCallSession(lookup, 'foreground');
             }
           }
         }
@@ -638,7 +686,17 @@ const Dialpad = () => {
     // 2. Listen for phone state changes from native BroadcastReceiver
     const unsubscribeState = listenToCallState(async (event) => {
       const { state } = event;
+      if (state === 'OFFHOOK' || state === 'IDLE') {
+        console.log(`[dialpad] ${state}: status=${callStatusRef.current} sawOffhook=${sawOffhookRef.current} gracePending=${!!idleGraceTimerRef.current}`);
+      }
       if (state === 'OFFHOOK') {
+        // Fix 3: a redial within the grace period keeps the same session (status is still ACTIVE then)
+        const isGraceRedial = !!idleGraceTimerRef.current;
+        if (isGraceRedial) {
+          clearIdleGraceTimer();
+          sessionHadRedialRef.current = true;
+          console.log('[dialpad] OFFHOOK during IDLE grace period: redial, pending finalize cancelled');
+        }
         if (callStatusRef.current === 'CALLING' || callStatusRef.current === 'ACTIVE') {
           sawOffhookRef.current = true;
           if (callStartTimeRef.current === 0) callStartTimeRef.current = Date.now();
@@ -647,12 +705,45 @@ const Dialpad = () => {
           }
           setCallStatus('ACTIVE');
           startTimer();
-          await startNativeRecording(phoneRef.current);
+          // Fix 3: a second native start would reset its session start time and, before Android 10, stop and
+          // delete the running MIC recording; the recorder started at the first OFFHOOK keeps running
+          if (isGraceRedial) {
+            console.log('[dialpad] redial: keeping the running native recording session (no second start)');
+          } else {
+            await startNativeRecording(phoneRef.current);
+          }
         }
       } else if (state === 'IDLE') {
         if (sawOffhookRef.current) {
-          sawOffhookRef.current = false;
-          await finalizeCallSession();
+          // Fix 2: a per-SIM IDLE while the phone still has a call (dual SIM) is not the end of this call.
+          // isInCall() can lag the real hang-up: re-check every 1s, up to IDLE_INCALL_RECHECKS times.
+          const idleSessionId = activeSessionIdRef.current;
+          let inCall = await isInCall();
+          console.log(`[dialpad] IDLE: isInCall=${inCall}`);
+          for (let attempt = 1; inCall && attempt <= IDLE_INCALL_RECHECKS; attempt++) {
+            await new Promise(r => setTimeout(r, 1000));
+            if (!sawOffhookRef.current || activeSessionIdRef.current !== idleSessionId) {
+              console.log('[dialpad] IDLE isInCall re-check stopped: session concluded or changed');
+              return;
+            }
+            inCall = await isInCall();
+            console.log(`[dialpad] IDLE isInCall re-check ${attempt}/${IDLE_INCALL_RECHECKS}: isInCall=${inCall}`);
+          }
+          if (inCall) {
+            console.log('[dialpad] ignoring IDLE: a call is still active');
+            return;
+          }
+          // Fix 3: wait for a possible redial before concluding (sawOffhookRef stays true meanwhile)
+          if (!sawOffhookRef.current) return; // concluded while isInCall() was pending
+          clearIdleGraceTimer();
+          const sessionId = activeSessionIdRef.current;
+          console.log(`[dialpad] IDLE grace period started (${IDLE_GRACE_MS}ms)`);
+          idleGraceTimerRef.current = setTimeout(() => {
+            idleGraceTimerRef.current = null;
+            if (!sawOffhookRef.current || activeSessionIdRef.current !== sessionId) return;
+            sawOffhookRef.current = false;
+            finalizeCallSession(undefined, 'idle');
+          }, IDLE_GRACE_MS);
         }
       }
     });
@@ -660,6 +751,7 @@ const Dialpad = () => {
 
     return () => {
       stopTimer();
+      clearIdleGraceTimer(); // Fix 3
       unsubscribeEvents();
       unsubscribeState();
     };
@@ -689,12 +781,14 @@ const Dialpad = () => {
       if (saved.notes) setPostCallNotes(saved.notes);
       // The in-memory previous-call boundary was lost with the old process
       markCallSessionEnded(saved.prevSessionEndMs);
+      sessionFloorRef.current = saved.prevSessionEndMs; // Fix 5
+      sessionHadRedialRef.current = false; // Fix 3
 
       // A call already concluded before the restart was consumed then: reuse its saved CallLog entry,
       // a new lookup can't return the consumed row
       let lookup: CallLogLookup | undefined = saved.callLog ? { kind: 'found', entry: saved.callLog } : undefined;
       if (!lookup && saved.status !== 'POST_CALL') {
-        lookup = await lookupCallLogEntry(saved.phone, saved.startTime, saved.prevSessionEndMs, 'OUTGOING');
+        lookup = await lookupCallLogEntry(saved.phone, saved.startTime, saved.prevSessionEndMs, 'OUTGOING', { bestOfSession: true }); // Fix 1
       }
 
       // The user started or cancelled something while CallLog was being read
@@ -702,7 +796,7 @@ const Dialpad = () => {
 
       if (saved.status === 'POST_CALL' || lookup?.kind === 'found') {
         // Call already ended: go straight to Call Review, reusing the entry found here (no second lookup)
-        await finalizeCallSession(lookup?.kind === 'found' ? lookup : undefined);
+        await finalizeCallSession(lookup?.kind === 'found' ? lookup : undefined, 'resume');
       } else {
         // No finished call in CallLog yet: treat it as still going. The IDLE event or
         // "Tap to end & log call" finishes it.
@@ -773,6 +867,10 @@ const Dialpad = () => {
     callStartTimeRef.current = Date.now();
     isFinalizingRef.current = false;
     sawOffhookRef.current = false;
+    clearIdleGraceTimer(); // Fix 3
+    sessionHadRedialRef.current = false; // Fix 3
+    const dialFloorMs = getLastCallSessionEndTimeMs();
+    sessionFloorRef.current = dialFloorMs; // Fix 5: same value saved below
 
     // Persist the call so it can still be logged if Android kills the app during the call
     await saveActiveCall({
@@ -784,7 +882,7 @@ const Dialpad = () => {
       leadStatus: leadStatus ? String(leadStatus) : null,
       mode: mode ? String(mode) : null,
       startTime: callStartTimeRef.current,
-      prevSessionEndMs: getLastCallSessionEndTimeMs(),
+      prevSessionEndMs: dialFloorMs, // Fix 5
       status: 'CALLING',
       notes: '',
     });
@@ -807,15 +905,31 @@ const Dialpad = () => {
   const handleEndCall = async () => {
     // CallLog is Android-only; elsewhere keep the old behaviour
     if (Platform.OS !== 'android') {
-      await finalizeCallSession();
+      await finalizeCallSession(undefined, 'endButton');
       return;
     }
     const startMs = callStartTimeRef.current > 0 ? callStartTimeRef.current : Date.now();
-    const lookup = await lookupCallLogEntry(phoneRef.current, startMs, getLastCallSessionEndTimeMs(), 'OUTGOING');
+    // Fix 1/5: whole-session lookup with the floor fixed at dial time
+    const lookup = await lookupCallLogEntry(phoneRef.current, startMs, getSessionFloor(), 'OUTGOING', { bestOfSession: true });
     // A row (connected or missed) means the call is over; unreadable means we can never know.
     // Either way conclude now, handing over the lookup so it isn't repeated.
+    // Fix 6: the phone still has a call: only "Keep waiting"
+    const alertCallStillActive = () => Alert.alert(
+      'Call still active',
+      'Your phone reports that the call is still active. It will be logged when you hang up.',
+      [{ text: 'Keep waiting', style: 'cancel' }]
+    );
     if (lookup.kind !== 'none') {
-      await finalizeCallSession(lookup);
+      // Fix 6: a 0s row while a call is still active belongs to an earlier attempt (e.g. before a redial)
+      if (lookup.kind === 'found' && lookup.entry.durationSec <= 0 && await isInCall()) {
+        alertCallStillActive();
+        return;
+      }
+      await finalizeCallSession(lookup, 'endButton');
+      return;
+    }
+    if (await isInCall()) {
+      alertCallStillActive();
       return;
     }
     // No finished call in CallLog yet: the call may still be going (or it was never answered)
@@ -824,7 +938,7 @@ const Dialpad = () => {
       "The phone hasn't logged this call as finished yet. If the call is still going, keep waiting; it will be logged when you hang up.",
       [
         { text: 'Keep waiting', style: 'cancel' },
-        { text: 'Log as missed', style: 'destructive', onPress: () => { finalizeCallSession(); } },
+        { text: 'Log as missed', style: 'destructive', onPress: () => { finalizeCallSession(undefined, 'logAsMissed'); } },
       ]
     );
   };
@@ -832,6 +946,7 @@ const Dialpad = () => {
   const handleCancelCall = async () => {
     clearActiveCall();
     stopTimer();
+    clearIdleGraceTimer(); // Fix 3
     activeSessionIdRef.current = '';
     currentMobileCallIdRef.current = '';
     setActiveCallTimer(0);
@@ -1171,6 +1286,7 @@ const Dialpad = () => {
   // Full reset of the post-call session (used by mentor save and by "Discard & Close")
   const resetPostCallState = () => {
     clearActiveCall();
+    clearIdleGraceTimer(); // Fix 3
     // Saved (file consumed) or discarded: either way this call no longer holds a reservation
     if (currentMobileCallIdRef.current) releaseRecordingReservation({ mobileCallId: currentMobileCallIdRef.current });
     currentMobileCallIdRef.current = '';
@@ -1188,6 +1304,35 @@ const Dialpad = () => {
     setCallLogUnknown(false);
     userOverrodeRecordingRef.current = false;
     setNextFollowupDate(null);
+  };
+
+  // Fix 9: look the call up again (whole session, floor fixed at dial time); upgrade to CONNECTED if the
+  // phone has logged a connected row since. The recording search is not re-run.
+  const handleRecheckCallLog = async () => {
+    if (isRecheckingCallLog) return;
+    setIsRecheckingCallLog(true);
+    try {
+      const { start, end } = callWindowRef.current;
+      const floor = getSessionFloor();
+      const lookup = await lookupCallLogEntry(phoneRef.current, start, floor, 'OUTGOING', { bestOfSession: true });
+      console.log(`[calllog] recheck start=${start} floor=${floor} lookup=${lookup.kind}`
+        + (lookup.kind === 'found' ? ` row=${lookup.entry.rowId} dur=${lookup.entry.durationSec}s matched=${lookup.entry.matchedRowIds?.length ?? 1}` : ''));
+      if (lookup.kind === 'found' && lookup.entry.durationSec > 0) {
+        for (const rowId of consumableRowIds(lookup.entry)) await markCallLogRowConsumed(rowId, end || Date.now());
+        const sessionId = activeSessionIdRef.current;
+        if (sessionId) updateActiveCall({ callLog: lookup.entry }, sessionId);
+        const d = lookup.entry.durationSec;
+        setCallDuration(d);
+        callDurationRef.current = d;
+        setCallStatusState('CONNECTED');
+        callStatusStateRef.current = 'CONNECTED';
+        setFeedbackStatus('CALL_DONE');
+      } else {
+        Alert.alert('Re-check call log', 'Still no connected call in the phone log.');
+      }
+    } finally {
+      setIsRecheckingCallLog(false);
+    }
   };
 
   const handleMapRecordingFolder = async () => {
@@ -1420,6 +1565,24 @@ const Dialpad = () => {
                 <Ionicons name="trash-outline" size={18} color="#EF4444" />
               </TouchableOpacity>
             </View>
+          ) : (!isMentorMode && Platform.OS === 'android' && callStatusState === 'MISSED' && !callLogUnknown && !isProcessingRecording) ? (
+            // Fix 9/10: a call the phone logged as not connected can't take a recording; offer a re-check instead
+            <View style={{ backgroundColor: '#F7FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 8, padding: 12, gap: 10 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Ionicons name="call-outline" size={16} color="#4A5568" />
+                <Text style={{ color: '#4A5568', fontSize: 13, flex: 1 }}>Phone logged this call as not connected</Text>
+              </View>
+              <TouchableOpacity
+                onPress={handleRecheckCallLog}
+                disabled={isRecheckingCallLog}
+                style={{ backgroundColor: '#EBF8FF', borderWidth: 1, borderColor: '#BEE3F8', borderRadius: 8, padding: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}
+              >
+                {isRecheckingCallLog
+                  ? <ActivityIndicator size="small" color="#3182CE" />
+                  : <Ionicons name="refresh-outline" size={16} color="#3182CE" />}
+                <Text style={{ color: '#3182CE', fontWeight: '700', fontSize: 13 }}>Re-check call log</Text>
+              </TouchableOpacity>
+            </View>
           ) : (
             <TouchableOpacity
               onPress={pickRecordingFile}
@@ -1509,8 +1672,10 @@ const Dialpad = () => {
           {/* Reopen system dialer */}
           <TouchableOpacity
             style={[styles.actionButton, { paddingHorizontal: 20, width: 'auto', flexDirection: 'row', gap: 8 }]}
-            onPress={() => {
+            onPress={async () => {
               if (Platform.OS === 'android' && NativeModules.CallRecordingModule) {
+                // Fix 4: bring the ongoing call to the front instead of dialing a second call
+                if (await showInCallScreen()) return;
                 setCallStatus('CALLING');
                 makeDirectCall(phoneNumber.replace(/[\s\-().]/g, ''));
               } else {

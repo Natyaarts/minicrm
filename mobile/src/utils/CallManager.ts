@@ -489,6 +489,26 @@ export const stopNativeRecording = async (prevSessionEndMs?: number) => {
     }
 };
 
+/** Fix 2: true while the phone has an active call on any SIM; false on error, missing permission or no native support */
+export const isInCall = async (): Promise<boolean> => {
+    if (Platform.OS !== 'android' || !CallRecordingModule || typeof CallRecordingModule.isInCall !== 'function') return false;
+    try {
+        return (await CallRecordingModule.isInCall()) === true;
+    } catch (e) {
+        return false;
+    }
+};
+
+/** Fix 4: shows the ongoing call's screen without dialing again; false when there is no active call or it failed */
+export const showInCallScreen = async (): Promise<boolean> => {
+    if (Platform.OS !== 'android' || !CallRecordingModule || typeof CallRecordingModule.showInCallScreen !== 'function') return false;
+    try {
+        return (await CallRecordingModule.showInCallScreen()) === true;
+    } catch (e) {
+        return false;
+    }
+};
+
 export const makeDirectCall = async (phoneNumber: string): Promise<boolean> => {
     if (!CallRecordingModule) return false;
     try {
@@ -510,6 +530,8 @@ export interface CallLogEntry {
     /** CallLog.DATE: when the call started */
     dateMs: number;
     type: number;
+    /** Fix 1: every matching row of the session (bestOfSession lookups only); consume all of them */
+    matchedRowIds?: number[];
 }
 
 /** found: the call's CallLog row; none: no row (yet); unreadable: READ_CALL_LOG off or lookup failed */
@@ -528,20 +550,28 @@ export const lookupCallLogEntry = async (
     phoneNumber: string,
     callStartMs: number,
     prevSessionEndMs: number,
-    direction: 'OUTGOING' | 'INCOMING'
+    direction: 'OUTGOING' | 'INCOMING',
+    // Fix 1: scan the whole session and prefer the longest connected row (falls back to the default lookup
+    // when the native method is missing)
+    opts: { bestOfSession?: boolean } = {}
 ): Promise<CallLogLookup> => {
     if (Platform.OS !== 'android' || !CallRecordingModule || typeof CallRecordingModule.findCallLogEntry !== 'function') {
         return { kind: 'unreadable', reason: 'unsupported' };
     }
     try {
-        const r: any = await CallRecordingModule.findCallLogEntry(phoneNumber || '', callStartMs || 0, prevSessionEndMs || 0, direction);
+        const useSession = !!opts.bestOfSession && typeof CallRecordingModule.findCallLogSessionEntry === 'function'; // Fix 1
+        const r: any = useSession
+            ? await CallRecordingModule.findCallLogSessionEntry(phoneNumber || '', callStartMs || 0, prevSessionEndMs || 0, direction)
+            : await CallRecordingModule.findCallLogEntry(phoneNumber || '', callStartMs || 0, prevSessionEndMs || 0, direction);
         const counts = `scanned ${r?.rowsScanned ?? '?'}, considered ${r?.rowsConsidered ?? '?'}, consumed-skipped ${r?.consumedSkipped ?? '?'}`;
         const query = `${maskPhone(phoneNumber)} ${direction} start=${iso(callStartMs)} floor=${iso(prevSessionEndMs)}`;
         if (r?.status === 'found') {
             const entry: CallLogEntry = {
                 rowId: Number(r.rowId), durationSec: Number(r.durationSec) || 0, dateMs: Number(r.dateMs) || 0, type: Number(r.type) || 0,
             };
-            console.log(`[calllog] lookup ${query} -> row ${entry.rowId}, ${entry.durationSec}s, date=${iso(entry.dateMs)} (${counts})`);
+            // Fix 1: all matching rows of the session
+            if (useSession && Array.isArray(r.matchedRowIds)) entry.matchedRowIds = r.matchedRowIds.map(Number);
+            console.log(`[calllog] lookup ${query} -> row ${entry.rowId}, ${entry.durationSec}s, date=${iso(entry.dateMs)} (${counts}${useSession ? `, session matched ${entry.matchedRowIds?.length ?? '?'}` : ''})`);
             return { kind: 'found', entry };
         }
         if (r?.status === 'none') {
@@ -567,13 +597,13 @@ export const waitForCallLogEntry = async (
     callStartMs: number,
     prevSessionEndMs: number,
     direction: 'OUTGOING' | 'INCOMING',
-    opts: { timeoutMs?: number; intervalMs?: number; shouldAbort?: () => boolean } = {}
+    opts: { timeoutMs?: number; intervalMs?: number; shouldAbort?: () => boolean; bestOfSession?: boolean } = {}
 ): Promise<CallLogLookup> => {
     const deadline = Date.now() + (opts.timeoutMs ?? 10_000);
     const interval = opts.intervalMs ?? 750;
     let last: CallLogLookup = { kind: 'none' };
     for (let attempt = 0; ; attempt++) {
-        last = await lookupCallLogEntry(phoneNumber, callStartMs, prevSessionEndMs, direction);
+        last = await lookupCallLogEntry(phoneNumber, callStartMs, prevSessionEndMs, direction, { bestOfSession: opts.bestOfSession }); // Fix 1
         if (last.kind !== 'none') return last;
         if (opts.shouldAbort?.() || Date.now() + interval > deadline) {
             console.log(`[calllog] no row for ${maskPhone(phoneNumber)} after ${attempt + 1} lookup(s)`);
