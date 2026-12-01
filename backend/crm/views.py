@@ -138,6 +138,62 @@ class DashboardStatsView(APIView):
             if campaign_only:
                 students = students.filter(campaign__isnull=False)
 
+            lead_status_filter = request.query_params.get('lead_status')
+            lead_status_values = []
+            if lead_status_filter:
+                if str(lead_status_filter).startswith('unresolved_'):
+                    raw_unresolved = str(lead_status_filter)[len('unresolved_'):]
+                    lead_status_values = [raw_unresolved]
+                    students = students.filter(lead_status=raw_unresolved)
+                else:
+                    from .utils import resolve_stage_filter_values
+                    lead_status_values = resolve_stage_filter_values(lead_status_filter)
+                    if lead_status_values:
+                        students = students.filter(lead_status__in=lead_status_values)
+
+            program_filter = request.query_params.get('program')
+            prog_id_int = None
+            if program_filter:
+                try:
+                    prog_id_int = int(program_filter)
+                    students = students.filter(program_type_id=prog_id_int)
+                except (ValueError, TypeError):
+                    students = students.none()
+
+            sub_program_filter = request.query_params.get('sub_program')
+            if sub_program_filter:
+                try:
+                    students = students.filter(sub_program_id=int(sub_program_filter))
+                except (ValueError, TypeError):
+                    students = students.none()
+
+            course_filter = request.query_params.get('course')
+            if course_filter:
+                if str(course_filter).isdigit():
+                    students = students.filter(
+                        Q(course_id=int(course_filter)) |
+                        Q(lms_course_id=course_filter) |
+                        Q(lms_course_names__icontains=str(course_filter))
+                    )
+                else:
+                    students = students.filter(
+                        Q(course__name__icontains=str(course_filter)) |
+                        Q(lms_course_id=course_filter) |
+                        Q(lms_course_names__icontains=str(course_filter))
+                    )
+
+            search_filter = request.query_params.get('search')
+            if search_filter:
+                for term in str(search_filter).split():
+                    students = students.filter(
+                        Q(first_name__icontains=term) |
+                        Q(last_name__icontains=term) |
+                        Q(crm_student_id__icontains=term) |
+                        Q(mobile__icontains=term) |
+                        Q(email__icontains=term) |
+                        Q(campaign__name__icontains=term)
+                    )
+
             # Date Presets (today, yesterday, this_week, this_month, last_7_days, last_30_days, last_month, custom)
             date_preset = request.query_params.get('date_preset')
             start_date = request.query_params.get('start_date')

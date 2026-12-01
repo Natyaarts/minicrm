@@ -250,7 +250,7 @@ const CRMCampaigns = ({ onLeadClick }) => {
     useEffect(() => {
         if (activeTab === 'leads' || activeTab === 'assigned') {
             fetchLeads(leadsStartDate, leadsEndDate, selectedAssigneeFilter, searchTerm, selectedStageFilter, selectedSectionFilter, selectedCampaignFilter);
-            fetchAssignedStats(leadsStartDate, leadsEndDate, selectedAssigneeFilter, selectedSectionFilter, selectedCampaignFilter);
+            fetchAssignedStats(leadsStartDate, leadsEndDate, selectedAssigneeFilter, selectedSectionFilter, selectedCampaignFilter, searchTerm, selectedStageFilter);
         }
     }, [activeTab, currentPage, leadsStartDate, leadsEndDate, selectedAssigneeFilter, searchTerm, selectedStageFilter, selectedSectionFilter, selectedCampaignFilter]);
 
@@ -272,16 +272,29 @@ const CRMCampaigns = ({ onLeadClick }) => {
         }
     };
 
-    const fetchAssignedStats = async (startDate, endDate, assignee, section, campaignId) => {
+    const fetchAssignedStats = async (
+        startDate = leadsStartDate,
+        endDate = leadsEndDate,
+        assignee = selectedAssigneeFilter,
+        section = selectedSectionFilter,
+        campaignId = selectedCampaignFilter,
+        search = searchTerm,
+        stage = selectedStageFilter
+    ) => {
         setAssignedStatsLoading(true);
         try {
             let url = 'crm/dashboard-stats/';
             const params = new URLSearchParams();
+            if (activeTab === 'leads') params.append('campaign_only', 'true');
             if (startDate) params.append('start_date', startDate);
             if (endDate) params.append('end_date', endDate);
-            if (assignee) params.append('assigned_to', assignee);
+            if (stage !== 'DUPLICATE') {
+                if (activeTab === 'assigned' && !assignee) params.append('assigned_to', 'assigned');
+                else if (assignee) params.append('assigned_to', assignee);
+            }
             if (section) params.append('sales_section', section);
             if (campaignId) params.append('campaign_id', campaignId);
+            if (search) params.append('search', search);
             if (params.toString()) url += `?${params.toString()}`;
             
             const res = await api.get(url);
@@ -315,7 +328,15 @@ const CRMCampaigns = ({ onLeadClick }) => {
         }
     };
     
-    const fetchLeads = async (startDate, endDate, assignee, search, stage, section, campaignId) => {
+    const fetchLeads = async (
+        startDate = leadsStartDate,
+        endDate = leadsEndDate,
+        assignee = selectedAssigneeFilter,
+        search = searchTerm,
+        stage = selectedStageFilter,
+        section = selectedSectionFilter,
+        campaignId = selectedCampaignFilter
+    ) => {
         setLeadsLoading(true);
         try {
             let url = `students/?page=${currentPage}`;
@@ -392,7 +413,9 @@ const CRMCampaigns = ({ onLeadClick }) => {
                 if (popupCampaign) url += `&campaign_id=${encodeURIComponent(popupCampaign)}`;
                 if (popupSearch) url += `&search=${encodeURIComponent(popupSearch)}`;
                 
-                if (type === 'contacted') {
+                if (type === 'assigned') {
+                    url += `&hide_converted=true&hide_dropped=true`;
+                } else if (type === 'contacted') {
                     url += `&contacted=true`;
                 } else if (type === 'converted') {
                     url += `&lead_status=ENROLLED`;
@@ -400,18 +423,10 @@ const CRMCampaigns = ({ onLeadClick }) => {
             }
 
             const res = await api.get(url);
-            let dataList = res.data.results || res.data || [];
-            
-            if (type === 'converted') {
-                const convertedStages = ['ENROLLED', 'CONVERTED', 'enrolled', 'converted', 'Enrolled', 'Converted'];
-                dataList = dataList.filter(lead =>
-                    /enroll|convert/i.test(lead.lead_status_display || '') ||
-                    convertedStages.includes(lead.lead_status)
-                );
-            }
+            const dataList = res.data.results || res.data || [];
             
             setPopupLeads(dataList);
-            setPopupTotalCount(res.data.count || dataList.length);
+            setPopupTotalCount(res.data.count !== undefined ? res.data.count : dataList.length);
         } catch (err) {
             console.error("Failed to fetch popup data", err);
             setPopupLeads([]);
@@ -459,8 +474,9 @@ const CRMCampaigns = ({ onLeadClick }) => {
         }
         try {
             await api.delete(`students/${leadId}/`);
-            // Refresh leads list
-            fetchLeads(leadsStartDate, leadsEndDate, selectedAssigneeFilter, searchTerm, selectedStageFilter);
+            // Refresh leads list and stats with all active filters
+            fetchLeads(leadsStartDate, leadsEndDate, selectedAssigneeFilter, searchTerm, selectedStageFilter, selectedSectionFilter, selectedCampaignFilter);
+            fetchAssignedStats(leadsStartDate, leadsEndDate, selectedAssigneeFilter, selectedSectionFilter, selectedCampaignFilter, searchTerm, selectedStageFilter);
             // Refresh dashboard data as well
             if (['SUPER_ADMIN', 'ADMIN', 'MARKETER'].includes(authUser?.role)) {
                 fetchDashboardData(dashboardStartDate, dashboardEndDate);
@@ -767,19 +783,7 @@ const CRMCampaigns = ({ onLeadClick }) => {
         ? campaigns.filter(c => (c.section || '').toUpperCase() === popupSection.toUpperCase())
         : campaigns;
     
-    const filteredLeads = leads.filter(l => {
-        if (!searchTerm) return true;
-        const q = searchTerm.toLowerCase();
-        return (
-            (l.first_name || '').toLowerCase().includes(q) ||
-            (l.last_name || '').toLowerCase().includes(q) ||
-            `${l.first_name || ''} ${l.last_name || ''}`.toLowerCase().includes(q) ||
-            (l.mobile && l.mobile.toLowerCase().includes(q)) ||
-            (l.email && l.email.toLowerCase().includes(q)) ||
-            (l.crm_student_id && l.crm_student_id.toLowerCase().includes(q)) ||
-            (l.campaign_name && l.campaign_name.toLowerCase().includes(q))
-        );
-    });
+    const filteredLeads = leads;
 
     const sortedLeads = [...filteredLeads].sort((a, b) => {
         const timeA = a.created_at ? new Date(a.created_at).getTime() : 0;
@@ -1485,7 +1489,7 @@ const CRMCampaigns = ({ onLeadClick }) => {
 
                             <div className="flex items-center gap-2 self-start sm:self-auto">
                                 <div className="bg-indigo-50 border border-indigo-100 px-3 py-1 rounded-xl text-xs font-semibold text-indigo-900">
-                                    {selectedAssigneeFilter === 'unassigned' ? 'Total Unassigned' : 'Total Assigned'}: <strong className="text-indigo-600 text-sm ml-1">{assignedStats?.assigned_leads ?? totalLeadsCount}</strong> Leads
+                                    {selectedAssigneeFilter === 'unassigned' ? 'Total Unassigned' : 'Total Matching'}: <strong className="text-indigo-600 text-sm ml-1">{totalLeadsCount}</strong> Leads
                                 </div>
                                 <button 
                                     onClick={() => { setLeadsStartDate(''); setLeadsEndDate(''); setSelectedAssigneeFilter(''); setSelectedStageFilter(''); setSelectedSectionFilter(''); setSelectedCampaignFilter(''); setSearchTerm(''); setCurrentPage(1); }}
@@ -1744,7 +1748,7 @@ const CRMCampaigns = ({ onLeadClick }) => {
                     {/* Row 2: Actions & Bulk Assignment Toolbar */}
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-slate-100">
                         <div className="text-xs font-medium text-slate-500">
-                            Showing <strong className="text-slate-800">{leads.length}</strong> leads
+                            Showing <strong className="text-slate-800">{sortedLeads.length}</strong> of <strong className="text-slate-800">{totalLeadsCount}</strong> leads
                         </div>
 
                         <div className="flex items-center gap-2 flex-wrap">
