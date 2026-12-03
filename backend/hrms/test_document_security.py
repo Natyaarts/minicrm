@@ -19,6 +19,7 @@ from core.validators import (
 User = get_user_model()
 
 
+@override_settings(LOGIN_ALLOW_PLAINTEXT=True)
 class DocumentSecurityComprehensiveTests(APITestCase):
     def setUp(self):
         self.dept = Department.objects.create(name="Human Resources")

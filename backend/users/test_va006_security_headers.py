@@ -9,6 +9,7 @@ from core.middleware import SecurityHeadersMiddleware, DEFAULT_CSP, DEFAULT_PERM
 User = get_user_model()
 
 
+@override_settings(LOGIN_ALLOW_PLAINTEXT=True)
 class VA006SecurityHeadersTests(TestCase):
     """
     Automated Security Test Suite for VAPT Finding VA-006: Missing Security Headers.

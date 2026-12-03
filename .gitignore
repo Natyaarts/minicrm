@@ -62,3 +62,7 @@ backend/scratch/
 
 backend/db.sqlite3-journal
 backend/db.sqlite3
+
+# Private keys (credential encryption keys live outside the repo)
+*.pem
+*.key

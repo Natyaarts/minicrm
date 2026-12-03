@@ -11,6 +11,7 @@ from core.middleware import SecurityHeadersMiddleware
 User = get_user_model()
 
 
+@override_settings(LOGIN_ALLOW_PLAINTEXT=True)
 class VA007ServerInfoDisclosureTests(TestCase):
     """
     Automated Security Test Suite for VAPT Finding VA-007: Server Information Disclosure.

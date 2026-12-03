@@ -1,5 +1,6 @@
 from rest_framework import viewsets, permissions
 from users.permissions import IsAdminOrSuperAdmin, IsAdminOrReadOnly
+from users.login_crypto import EncryptedFieldsMixin
 from rest_framework.exceptions import PermissionDenied
 from .models import Department, Designation, EmployeeProfile, CustomField, Attendance, ShiftSetting, Task, TaskComment, CompanyPost, EmployeeDocument, Asset, Expense, PerformanceReview, Offboarding
 from .serializers import (
@@ -763,7 +764,7 @@ class DesignationViewSet(viewsets.ModelViewSet):
     serializer_class = DesignationSerializer
     permission_classes = [IsAdminOrReadOnly]
 
-class EmployeeProfileViewSet(viewsets.ModelViewSet):
+class EmployeeProfileViewSet(EncryptedFieldsMixin, viewsets.ModelViewSet):
     serializer_class = EmployeeProfileSerializer
     permission_classes = [permissions.IsAuthenticated]
 

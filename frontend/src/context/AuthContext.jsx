@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect } from 'react';
 import api from '../api/axios';
+import { encryptFields } from '../api/secureLogin';
 
 const AuthContext = createContext();
 
@@ -28,7 +29,7 @@ export const AuthProvider = ({ children }) => {
 
     const login = async (username, password) => {
         try {
-            const response = await api.post('auth/login/', { username, password });
+            const response = await api.post('auth/login/', await encryptFields({ username, password }));
             const { token, user } = response.data;
             localStorage.setItem('token', token);
             setUser(user);

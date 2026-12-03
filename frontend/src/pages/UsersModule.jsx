@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../api/axios';
+import { encryptSensitive } from '../api/secureLogin';
 import {
     Plus, Trash2, Edit2, X, Search, UserCircle, UserPlus, Users, ChevronDown, Shield, GraduationCap, Briefcase, BookOpen
 } from 'lucide-react';
@@ -136,13 +137,13 @@ const UsersModule = () => {
         e.preventDefault();
         try {
             if (userModalMode === 'create') {
-                await api.post('auth/management/users/', newUser);
+                await api.post('auth/management/users/', await encryptSensitive(newUser));
             } else {
                 // Ensure password isn't sent if empty
                 const payload = { ...editUser };
                 if (!payload.password) delete payload.password;
 
-                await api.patch(`auth/management/users/${editUser.id}/`, payload);
+                await api.patch(`auth/management/users/${editUser.id}/`, await encryptSensitive(payload));
             }
             setUserModalOpen(false);
             fetchUsers();

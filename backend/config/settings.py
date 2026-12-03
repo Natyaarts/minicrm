@@ -273,7 +273,6 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'users.authentication.ExpiringTokenAuthentication',
         'rest_framework.authentication.SessionAuthentication',
-        'rest_framework.authentication.BasicAuthentication',
     ),
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
@@ -291,6 +290,7 @@ REST_FRAMEWORK = {
         'user': '1000/min',
         'auth_login': '5/min',
         'auth_password_change': '5/min',
+        'auth_nonce': '120/min',
         'public_form': '20/min',
         'analytics': '60/min',
         'bulk_upload': '10/min',
@@ -406,3 +406,13 @@ SMARTFLO_PUBLIC_BASE_URL = os.environ.get('SMARTFLO_PUBLIC_BASE_URL', 'https://n
 # Generic telephony webhook /api/crm/telephony/webhook/: callers must send this in X-CRM-Telephony-Secret.
 # Empty = every request is rejected.
 CRM_TELEPHONY_WEBHOOK_SECRET = os.environ.get('CRM_TELEPHONY_WEBHOOK_SECRET', '')
+
+# -----------------------------------------------------------------------
+# Credential encryption (RSA-OAEP SHA-256), see users/login_crypto.py
+# -----------------------------------------------------------------------
+# Private key file, kept OUTSIDE the repo (create it with: python manage.py generate_login_keys --out <dir>)
+LOGIN_RSA_PRIVATE_KEY_PATH = os.getenv('LOGIN_RSA_PRIVATE_KEY_PATH')
+# Lifetime in seconds of the one-time nonce from GET /api/auth/public-key/
+LOGIN_NONCE_TTL = int(os.getenv('LOGIN_NONCE_TTL', '60'))
+# Accept plain-text passwords from clients that don't encrypt yet. Keep False except during a dated rollout window.
+LOGIN_ALLOW_PLAINTEXT = os.getenv('LOGIN_ALLOW_PLAINTEXT', 'False') == 'True'

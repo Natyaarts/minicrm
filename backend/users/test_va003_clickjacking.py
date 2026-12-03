@@ -1,4 +1,4 @@
-from django.test import TestCase, Client, RequestFactory
+from django.test import TestCase, Client, RequestFactory, override_settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.http import HttpResponse
@@ -9,6 +9,7 @@ from core.middleware import SecurityHeadersMiddleware
 User = get_user_model()
 
 
+@override_settings(LOGIN_ALLOW_PLAINTEXT=True)
 class VA003ClickjackingSecurityTests(TestCase):
     """
     Automated Security Test Suite for VAPT Finding VA-003: Clickjacking.

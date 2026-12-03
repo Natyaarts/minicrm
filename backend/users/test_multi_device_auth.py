@@ -11,6 +11,7 @@ from hrms.models import Department, Designation, EmployeeProfile
 User = get_user_model()
 
 
+@override_settings(LOGIN_ALLOW_PLAINTEXT=True)
 class MultiDeviceAuthenticationTests(TestCase):
     """
     Comprehensive Multi-Device, Session Concurrency & Attendance Auth Test Suite.

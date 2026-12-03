@@ -1,4 +1,4 @@
-from django.test import TestCase, Client
+from django.test import TestCase, Client, override_settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from rest_framework import status
@@ -7,6 +7,7 @@ from users.models import UserAuthToken as Token
 User = get_user_model()
 
 
+@override_settings(LOGIN_ALLOW_PLAINTEXT=True)
 class VA010RateLimitingTests(TestCase):
     """
     Automated Security Test Suite for VAPT Finding VA-010: Missing Rate Limiting.

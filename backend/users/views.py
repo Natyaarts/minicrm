@@ -11,8 +11,27 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 from django.contrib.auth import get_user_model
 
 from core.throttling import LoginRateThrottle, PasswordChangeRateThrottle
+from rest_framework.throttling import ScopedRateThrottle
+from .login_crypto import (
+    CredentialPayloadError, EncryptedFieldsMixin, extract_sensitive_fields, issue_nonce, public_key_info,
+)
 
 User = get_user_model()
+
+
+class LoginPublicKeyView(views.APIView):
+    """GET /api/auth/public-key/ -> {public_key, kid, nonce} for encrypting credentials (see login_crypto)."""
+    permission_classes = [AllowAny]
+    authentication_classes = []  # a stale token in the client must not block fetching the key
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth_nonce'
+
+    def get(self, request):
+        public_key, kid = public_key_info()  # raises 503 if the key is not configured
+        response = Response({'public_key': public_key, 'kid': kid, 'nonce': issue_nonce()})
+        response['Cache-Control'] = 'no-store'
+        return response
+
 
 class LoginView(views.APIView):
     permission_classes = [AllowAny]
@@ -27,9 +46,13 @@ class LoginView(views.APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        username = request.data.get('username')
-        password = request.data.get('password')
-        
+        try:
+            credentials = extract_sensitive_fields(request.data, ('username', 'password'))
+        except CredentialPayloadError:
+            return Response({'error': 'Invalid Credentials'}, status=status.HTTP_400_BAD_REQUEST)
+        username = credentials.get('username')
+        password = credentials.get('password')
+
         if not username or not password:
             return Response({'error': 'Invalid Credentials'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -94,8 +117,9 @@ class PasswordChangeView(views.APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        old_password = request.data.get('old_password')
-        new_password = request.data.get('new_password')
+        passwords = extract_sensitive_fields(request.data, ('old_password', 'new_password'))
+        old_password = passwords.get('old_password')
+        new_password = passwords.get('new_password')
 
         if not old_password or not new_password:
             return Response({'error': 'Old password and new password are required.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -127,7 +151,7 @@ class UserDetailView(views.APIView):
         serializer = UserSerializer(request.user, context={'request': request})
         return Response(serializer.data)
 
-class UserViewSet(viewsets.ModelViewSet):
+class UserViewSet(EncryptedFieldsMixin, viewsets.ModelViewSet):
     serializer_class = UserSerializer
     permission_classes = [IsAdminOrSuperAdmin]
     filter_backends = [filters.SearchFilter]
@@ -193,7 +217,7 @@ class TeacherListView(generics.ListAPIView):
 
 from core.permissions import DynamicRolePermission
 
-class TeacherViewSet(viewsets.ModelViewSet):
+class TeacherViewSet(EncryptedFieldsMixin, viewsets.ModelViewSet):
     serializer_class = UserSerializer
     module_name = 'ACADEMIC'
 

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import api from '../api/axios';
+import { encryptSensitive } from '../api/secureLogin';
 import { 
     Users, 
     Building2, 
@@ -191,9 +192,9 @@ const HRMSModule = () => {
             delete payload.documents;
 
             if (isEditMode) {
-                await api.patch(`hrms/employees/${newEmployee.id}/`, payload);
+                await api.patch(`hrms/employees/${newEmployee.id}/`, await encryptSensitive(payload));
             } else {
-                await api.post('hrms/employees/', payload);
+                await api.post('hrms/employees/', await encryptSensitive(payload));
             }
             setShowAddEmployee(false);
             setIsEditMode(false);

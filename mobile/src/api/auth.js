@@ -1,4 +1,5 @@
 import client from './client';
+import { encryptFields } from './secureLogin';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { clearActiveCall } from '../utils/ActiveCallSession';
@@ -8,7 +9,8 @@ export { handleSessionExpired } from './session';
 export const loginUser = async (username, password) => {
   try {
     const deviceName = Platform.OS === 'android' ? 'Android Mobile' : Platform.OS === 'ios' ? 'iOS Mobile' : 'Mobile App';
-    const response = await client.post('/auth/login/', { username, password, device_name: deviceName });
+    const encrypted = await encryptFields({ username, password });
+    const response = await client.post('/auth/login/', { ...encrypted, device_name: deviceName });
 
     
     if (response.data && response.data.token) {

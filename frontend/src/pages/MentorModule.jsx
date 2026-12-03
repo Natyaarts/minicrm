@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
+import { encryptSensitive } from '../api/secureLogin';
 import { motion } from 'framer-motion';
 import { FileText, User, Calendar, BookOpen, Search, X, Key, Edit, Users, History, RefreshCw, UserMinus, Download, IndianRupee } from 'lucide-react';
 import MentorCallAnalytics, { canViewMentorCallAnalytics } from '../components/mentor';
@@ -1167,7 +1168,7 @@ const fetchCollectedFees = async () => {
         e.preventDefault();
         setLoading(true);
         try {
-            await api.post(`students/${credentialStudent.id}/set_credentials/`, credentialForm);
+            await api.post(`students/${credentialStudent.id}/set_credentials/`, await encryptSensitive(credentialForm));
             alert("Credentials updated successfully");
             setIsCredentialsModalOpen(false);
             setCredentialForm({ username: '', password: '' });

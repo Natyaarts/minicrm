@@ -12,6 +12,7 @@ import * as Sharing from 'expo-sharing';
 import * as WebBrowser from 'expo-web-browser';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import client from '../src/api/client';
+import { encryptFields } from '../src/api/secureLogin';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { requestDefaultDialerRole, checkIsDefaultDialer } from '../src/utils/CallManager';
 import SmartfloCallButton from '../src/components/SmartfloCallButton';
@@ -1388,7 +1389,7 @@ export default function ModuleDetailScreen() {
         try {
           await client.post('/hrms/employees/', {
             username: name.toLowerCase().replace(/\s+/g, '') + Math.floor(Math.random()*100),
-            password: generatedPassword,
+            ...(await encryptFields({ password: generatedPassword })),
             first_name: first,
             last_name: last,
             email: `${first.toLowerCase()}@natyaarts.org`,

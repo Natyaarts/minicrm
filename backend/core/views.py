@@ -36,6 +36,7 @@ from .serializers import (
 )
 from rest_framework.views import APIView
 from .permissions import DynamicRolePermission, IsMentorOwner
+from users.login_crypto import extract_sensitive_fields
 
 MENTOR_ROLES = ['MENTOR', 'TEACHER', 'HEAD - MENTOR', 'ACADEMIC MENTOR', 'ACADEMIC', 'ACADEMIC_COORDINATOR', 'ADMIN', 'SUPER_ADMIN' ]
 
@@ -1117,8 +1118,8 @@ class StudentViewSet(viewsets.ModelViewSet):
         student = self.get_object()
         user = student.user
         username = request.data.get('username')
-        password = request.data.get('password')
-        
+        password = extract_sensitive_fields(request.data, ('password',)).get('password')
+
         if not username or not password:
             return Response({'error': 'Username and password are required'}, status=status.HTTP_400_BAD_REQUEST)
         

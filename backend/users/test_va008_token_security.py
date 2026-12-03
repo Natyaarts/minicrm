@@ -10,6 +10,7 @@ from users.authentication import get_token_ttl
 
 User = get_user_model()
 
+@override_settings(LOGIN_ALLOW_PLAINTEXT=True)
 class VA008TokenSecurityTests(TestCase):
     """
     Automated Security Test Suite for VAPT Finding VA-008:

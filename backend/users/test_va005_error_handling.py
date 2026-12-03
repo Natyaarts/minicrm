@@ -26,6 +26,7 @@ class MockErrorThrowingView(APIView):
         raise OperationalError("FATAL: connection to server on socket \"/var/run/postgresql/.s.PGSQL.5432\" failed")
 
 
+@override_settings(LOGIN_ALLOW_PLAINTEXT=True)
 class VA005ErrorHandlingSecurityTests(TestCase):
     """
     Automated Security Test Suite for VAPT Finding VA-005: Improper Error Handling.

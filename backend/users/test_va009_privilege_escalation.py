@@ -1,4 +1,4 @@
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
 from rest_framework import status
@@ -11,6 +11,7 @@ from forms_builder.models import DynamicField
 
 User = get_user_model()
 
+@override_settings(LOGIN_ALLOW_PLAINTEXT=True)
 class VA009PrivilegeEscalationSecurityTests(TestCase):
     """
     Security Test Suite for VAPT Finding VA-009:

@@ -10,6 +10,7 @@ from users.serializers import UserSerializer
 User = get_user_model()
 
 
+@override_settings(LOGIN_ALLOW_PLAINTEXT=True)
 class VA002AuthenticationSecurityTests(TestCase):
     """
     Automated Security Test Suite for VAPT Finding VA-002:

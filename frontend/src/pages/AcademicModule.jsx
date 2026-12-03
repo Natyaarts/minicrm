@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../api/axios';
+import { encryptFields, encryptSensitive } from '../api/secureLogin';
 import { RefreshCw, Plus, Search, Calendar, Users, GraduationCap, ChevronRight, UserCheck, Link2 } from 'lucide-react';
 
 const AcademicModule = () => {
@@ -250,10 +251,10 @@ const AcademicModule = () => {
                 const updateData = { ...newTeacher };
                 if (!updateData.password) delete updateData.password;
                 
-                await api.patch(`auth/management/teachers/${newTeacher.id}/`, updateData);
+                await api.patch(`auth/management/teachers/${newTeacher.id}/`, await encryptSensitive(updateData));
                 alert("Teacher updated successfully!");
             } else {
-                await api.post('auth/management/teachers/', newTeacher);
+                await api.post('auth/management/teachers/', await encryptSensitive(newTeacher));
                 alert("Teacher added successfully!");
             }
             setShowAddTeacher(false);
@@ -268,7 +269,7 @@ const AcademicModule = () => {
     const handleResetPassword = async (e) => {
         e.preventDefault();
         try {
-            await api.patch(`auth/management/teachers/${resettingTeacher.id}/`, { password: newPassword });
+            await api.patch(`auth/management/teachers/${resettingTeacher.id}/`, await encryptFields({ password: newPassword }));
             setResettingTeacher(null);
             setNewPassword('');
             alert("Password updated successfully!");

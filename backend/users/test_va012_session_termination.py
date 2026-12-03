@@ -11,6 +11,7 @@ User = get_user_model()
 
 
 
+@override_settings(LOGIN_ALLOW_PLAINTEXT=True)
 class SessionTerminationSecurityTests(APITestCase):
     """
     Automated Security Verification for VA-012: Improper Session Termination & Multi-Device Sessions.
