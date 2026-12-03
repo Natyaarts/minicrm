@@ -1,6 +1,9 @@
+import hmac
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, permissions
+from django.conf import settings
 from django.db import transaction
 from .models import LeadInteraction
 from .serializers import LeadInteractionSerializer
@@ -16,7 +19,16 @@ class TelephonyWebhookView(APIView):
     """
     permission_classes = [permissions.AllowAny]
 
+    # Callers must send settings.CRM_TELEPHONY_WEBHOOK_SECRET in this header. No secret configured = reject all.
+    SECRET_HEADER = 'X-CRM-Telephony-Secret'
+
     def post(self, request, *args, **kwargs):
+        secret = getattr(settings, 'CRM_TELEPHONY_WEBHOOK_SECRET', '') or ''
+        supplied = request.headers.get(self.SECRET_HEADER, '') or ''
+        if not secret or not supplied or not hmac.compare_digest(str(supplied), str(secret)):
+            logger.warning("[TelephonyWebhook] Rejected request: missing or wrong %s", self.SECRET_HEADER)
+            return Response({"error": "forbidden"}, status=status.HTTP_403_FORBIDDEN)
+
         payload = request.data
         if not payload and request.query_params:
             payload = request.query_params.dict()

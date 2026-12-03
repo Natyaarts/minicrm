@@ -1,0 +1,25 @@
+# Tata Smartflo call-records safety net (telephony smartflo_sync_cdr): fills calls, durations and
+# recordings that webhooks missed, and downloads recordings. Started every 15 minutes by
+# minicrm-smartflo-sync.timer. Does nothing unless SMARTFLO_ENABLED=True in the .env.
+# Does not touch minicrm-backend.service.
+#
+# Install (not done automatically):
+#   sudo cp deploy/systemd/minicrm-smartflo-sync.service deploy/systemd/minicrm-smartflo-sync.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now minicrm-smartflo-sync.timer
+# Check: systemctl list-timers | grep smartflo ; journalctl -u minicrm-smartflo-sync -n 50
+
+[Unit]
+Description=MiniCRM - Smartflo call records sync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Same user, folder, .env and venv as minicrm-google-sync.service
+User=ubuntu
+WorkingDirectory=/home/ubuntu/minicrm-release/backend
+EnvironmentFile=-/home/ubuntu/minicrm-release/backend/.env
+# flock -n: if the previous run is still going, this run exits immediately instead of overlapping
+ExecStart=/usr/bin/flock -n /tmp/minicrm-smartflo-sync.lock /home/ubuntu/minicrm-release/backend/venv/bin/python manage.py smartflo_sync_cdr
+TimeoutStartSec=600
+Nice=5

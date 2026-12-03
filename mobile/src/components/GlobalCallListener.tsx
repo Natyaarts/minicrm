@@ -11,6 +11,8 @@ import {
 } from '../utils/mentorIncomingCall';
 import * as DocumentPicker from 'expo-document-picker';
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
+import IncomingLeadPopup from './IncomingLeadPopup';
+import { isSmartfloAgentCall, refreshTelephonyConfig } from '../api/telephony';
 
 // Mentor review outcomes (same values as dialpad.tsx FEEDBACK_STATUSES / StudentFeedback.STATUS_CHOICES)
 const MENTOR_FEEDBACK_STATUSES = [
@@ -117,6 +119,13 @@ export default function GlobalCallListener() {
   // Ringing banner for mentors: result of the mentor lookup, tied to its call (ignored for any other call)
   const [mentorBanner, setMentorBanner] = useState<{ callId: string; matches: MentorStudentMatch[] | null; loading: boolean } | null>(null);
 
+  // ── Tata Smartflo (sales agents only) ──
+  // A call to/from a Smartflo number is logged by the Smartflo webhook, so the phone neither auto-logs it
+  // nor opens the save modal; IncomingLeadPopup is shown instead. Only true for an enabled telephony agent
+  // (GET /telephony/config/), never for mentors: for everyone else every handler below runs as before.
+  const smartfloCallRef = useRef(false);
+  const [smartfloPopup, setSmartfloPopup] = useState<'ringing' | 'ended' | null>(null);
+
   // Starts (or, for a repeated RINGING broadcast of the same call, keeps) the mentor session of this call
   const startMentorSession = (phone: string) => {
     const cur = mentorSessionRef.current;
@@ -183,10 +192,18 @@ export default function GlobalCallListener() {
       if (next === 'active') syncMentorIncomingFeedback().catch(() => {});
     });
 
+    // Smartflo config cached for the call handlers (inert unless enabled for this user)
+    refreshTelephonyConfig().catch(() => {});
+    const telephonyAppStateSub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') refreshTelephonyConfig().catch(() => {});
+    });
+
     const unsubscribeMissed = listenToMissedCalls(async (event) => {
       console.log('GlobalCallListener Missed Call Event:', event);
       const phone = event.phoneNumber;
       if (!phone) return;
+      // Smartflo call: the webhook logs it (and pushes "Missed call" to the salesperson)
+      if (smartfloCallRef.current || await isSmartfloAgentCall(phone)) return;
 
       // Mentor with exactly one matching student: this call is saved as StudentFeedback by the IDLE handler,
       // never as a CRM interaction. Everyone else continues below unchanged, including a mentor with no match
@@ -250,6 +267,25 @@ export default function GlobalCallListener() {
     const unsubscribe = listenToCallState(async (event) => {
       console.log('GlobalCallListener State Event:', event);
       const { state, phoneNumber } = event;
+
+      if (state === 'RINGING') {
+        if (await isSmartfloAgentCall(phoneNumber)) {
+          // Smartflo leg (click-to-call ringing this agent, or a lead calling back): pop-up only, no phone logging
+          smartfloCallRef.current = true;
+          setSmartfloPopup('ringing');
+          return;
+        }
+        smartfloCallRef.current = false; // a new non-Smartflo call: never let a stale flag swallow it
+      }
+      if (smartfloCallRef.current) {
+        if (state === 'IDLE') {
+          smartfloCallRef.current = false;
+          // Session boundary: this call's phone recording must never be attached to a later call
+          markCallSessionEnded(Date.now());
+          setSmartfloPopup('ended');
+        }
+        return;
+      }
 
       if (state === 'RINGING') {
         // Tells dialpad.tsx (mentor mode) to ignore native recording events of this incoming call
@@ -457,6 +493,7 @@ export default function GlobalCallListener() {
       unsubscribe();
       unsubscribeMissed();
       appStateSub.remove();
+      telephonyAppStateSub.remove();
       stopTimer();
     };
   }, []);
@@ -993,6 +1030,7 @@ export default function GlobalCallListener() {
 
   return (
     <>
+      <IncomingLeadPopup phase={smartfloPopup} onClose={() => setSmartfloPopup(null)} />
       {/* ── Bug 1 Fix: Live Ringing Banner (appears during RINGING state) ── */}
       {showRingingBanner && (
         <Animated.View

@@ -12,6 +12,7 @@ import CoursesModule from './pages/CoursesModule';
 import AdminModule from './pages/AdminModule';
 import PublicApplicationForm from './pages/PublicApplicationForm';
 import UsersModule from './pages/UsersModule';
+import SmartfloAgentsModule from './pages/SmartfloAgentsModule';
 import HRMSModule from './pages/HRMSModule';
 import AttendanceModule from './pages/AttendanceModule';
 import PayrollModule from './pages/PayrollModule';
@@ -72,6 +73,7 @@ function App() {
           <Route path="/admin" element={<AdminModule />} />
           <Route path="/crm/builder" element={<AdminModule />} />
           <Route path="/users" element={<UsersModule />} />
+          <Route path="/admin/smartflo-agents" element={<PrivateRoute allowedRoles={['SUPER_ADMIN']}><SmartfloAgentsModule /></PrivateRoute>} />
           <Route path="/analytics" element={<AnalyticsModule />} />
           <Route path="/calendar" element={<CalendarModule />} />
           <Route path="/finance" element={<FinanceModule />} />

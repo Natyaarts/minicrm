@@ -1,0 +1,236 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
+import { router } from 'expo-router';
+import { createLeadFromCall, getActiveCall, saveCallNotes, telephonyErrorMessage } from '../api/telephony';
+
+/**
+ * Pop-up for a Tata Smartflo call (shown by GlobalCallListener instead of the phone's own call logging).
+ *  - phase 'ringing': who is calling / who is being connected (lead summary from GET /telephony/active-call/)
+ *  - phase 'ended'  : notes and follow-up, saved with POST /telephony/calls/<id>/notes/ (never a PATCH of
+ *                     the LeadInteraction, whose status/duration come only from Smartflo), and
+ *                     "Create lead" for an unknown caller.
+ * The call itself is logged by the Smartflo webhook; closing this pop-up loses nothing but the notes.
+ */
+
+type Phase = 'ringing' | 'ended' | null;
+
+const POLL_MS = 2000;
+const MAX_POLLS = 15;
+
+const STATUS_LABEL: Record<string, string> = {
+  INITIATED: 'Ringing',
+  ANSWERED: 'Connected',
+  COMPLETED: 'Call completed',
+  MISSED: 'Missed call',
+  CUSTOMER_MISSED: 'Lead did not answer',
+  AGENT_MISSED: 'You missed the call',
+  FAILED: 'Call failed',
+};
+
+export default function IncomingLeadPopup({ phase, onClose }: { phase: Phase; onClose: () => void }) {
+  const [call, setCall] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+  const [notes, setNotes] = useState('');
+  const [followup, setFollowup] = useState<Date | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [leadFirstName, setLeadFirstName] = useState('');
+  const [creatingLead, setCreatingLead] = useState(false);
+  const pollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Poll the active call: while ringing until it is known, after the call until Smartflo's final status arrives
+  useEffect(() => {
+    if (!phase) {
+      setCall(null);
+      setNotes('');
+      setFollowup(null);
+      setLeadFirstName('');
+      return;
+    }
+    let alive = true;
+    let polls = 0;
+    const tick = async () => {
+      polls += 1;
+      try {
+        const current = await getActiveCall();
+        if (!alive) return;
+        if (current) setCall(current);
+        const done = phase === 'ringing' ? !!current : !!current?.is_final;
+        if (done || polls >= MAX_POLLS) return;
+      } catch (_) {
+        if (!alive || polls >= MAX_POLLS) return;
+      } finally {
+        if (alive) setLoading(false);
+      }
+      pollRef.current = setTimeout(tick, POLL_MS);
+    };
+    setLoading(true);
+    tick();
+    return () => {
+      alive = false;
+      if (pollRef.current) clearTimeout(pollRef.current);
+    };
+  }, [phase]);
+
+  if (!phase) return null;
+
+  const lead = call?.lead;
+  const ended = phase === 'ended';
+  const canCreateLead = ended && call && !lead && call.direction === 'INBOUND' && call.interaction_id;
+
+  const pickFollowup = () => {
+    if (Platform.OS !== 'android') return;
+    DateTimePickerAndroid.open({
+      value: followup || new Date(),
+      mode: 'date',
+      minimumDate: new Date(),
+      onChange: (event, selectedDate) => {
+        if (event.type !== 'set' || !selectedDate) return;
+        setTimeout(() => {
+          DateTimePickerAndroid.open({
+            value: selectedDate,
+            mode: 'time',
+            onChange: (timeEvent, selectedTime) => {
+              if (timeEvent.type === 'set' && selectedTime) setFollowup(selectedTime);
+            },
+          });
+        }, 100);
+      },
+    });
+  };
+
+  const save = async () => {
+    if (!call) return;
+    if (!notes.trim() && !followup) {
+      onClose();
+      return;
+    }
+    setSaving(true);
+    try {
+      await saveCallNotes(call.id, { notes, nextFollowupDate: followup });
+      Alert.alert('✅ Saved', 'Notes saved to the Smartflo call.');
+      onClose();
+    } catch (err: any) {
+      Alert.alert('Could not save', telephonyErrorMessage(err, 'Could not save the notes.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const createLead = async () => {
+    if (!call) return;
+    setCreatingLead(true);
+    try {
+      const res = await createLeadFromCall(call.id, leadFirstName.trim());
+      Alert.alert(res.data?.created ? 'Lead created' : 'Lead linked', res.data?.message || '');
+      const refreshed = await getActiveCall().catch(() => null);
+      if (refreshed && refreshed.id === call.id) setCall(refreshed);
+    } catch (err: any) {
+      Alert.alert('Could not create lead', telephonyErrorMessage(err, 'Could not create the lead.'));
+    } finally {
+      setCreatingLead(false);
+    }
+  };
+
+  const openLead = () => {
+    if (!lead) return;
+    onClose();
+    setTimeout(() => router.push({ pathname: '/lead-details', params: { leadId: String(lead.id) } } as any), 200);
+  };
+
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.backdrop}>
+        <View style={styles.sheet}>
+          <View style={styles.header}>
+            <View style={styles.badge}><Text style={styles.badgeText}>SMARTFLO</Text></View>
+            <Text style={styles.status}>
+              {call ? (STATUS_LABEL[call.status] || call.status) : (ended ? 'Call ended' : 'Incoming Smartflo call')}
+            </Text>
+            <TouchableOpacity onPress={onClose} accessibilityLabel="Close">
+              <Ionicons name="close" size={22} color="#64748B" />
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView keyboardShouldPersistTaps="handled">
+            {loading && !call ? (
+              <ActivityIndicator style={{ marginVertical: 16 }} color="#4F46E5" />
+            ) : lead ? (
+              <TouchableOpacity onPress={openLead} style={styles.leadBox}>
+                <Text style={styles.leadName}>{lead.name}</Text>
+                <Text style={styles.leadMeta}>{lead.mobile} • {lead.stage_name}</Text>
+                {lead.assigned_to_name ? <Text style={styles.leadMeta}>Owner: {lead.assigned_to_name}</Text> : null}
+                {lead.last_note ? <Text style={styles.lastNote} numberOfLines={3}>Last note: {lead.last_note}</Text> : null}
+                <Text style={styles.link}>Open lead ›</Text>
+              </TouchableOpacity>
+            ) : (
+              <View style={styles.leadBox}>
+                <Text style={styles.leadName}>{call?.customer_number || 'Unknown caller'}</Text>
+                <Text style={styles.leadMeta}>{call ? 'Not a lead in the CRM yet' : 'Looking up the caller…'}</Text>
+              </View>
+            )}
+
+            {canCreateLead && (
+              <View style={styles.section}>
+                <TextInput
+                  style={styles.input}
+                  placeholder="Caller's first name (optional)"
+                  value={leadFirstName}
+                  onChangeText={setLeadFirstName}
+                />
+                <TouchableOpacity style={styles.secondaryBtn} onPress={createLead} disabled={creatingLead}>
+                  {creatingLead ? <ActivityIndicator size="small" color="#4F46E5" /> : <Text style={styles.secondaryText}>Create lead from this call</Text>}
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {ended && (
+              <View style={styles.section}>
+                <TextInput
+                  style={[styles.input, { minHeight: 70, textAlignVertical: 'top' }]}
+                  placeholder="Call notes"
+                  value={notes}
+                  onChangeText={setNotes}
+                  multiline
+                />
+                {lead && Platform.OS === 'android' && (
+                  <TouchableOpacity style={styles.secondaryBtn} onPress={pickFollowup}>
+                    <Text style={styles.secondaryText}>
+                      {followup ? `Follow-up: ${followup.toLocaleString()}` : 'Set follow-up date'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity style={styles.primaryBtn} onPress={save} disabled={saving || !call}>
+                  {saving ? <ActivityIndicator size="small" color="#FFF" /> : <Text style={styles.primaryText}>{notes.trim() || followup ? 'Save' : 'Done'}</Text>}
+                </TouchableOpacity>
+                <Text style={styles.hint}>The call, its duration and recording are logged automatically by Smartflo.</Text>
+              </View>
+            )}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  backdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.45)', justifyContent: 'flex-end' },
+  sheet: { backgroundColor: '#FFF', borderTopLeftRadius: 18, borderTopRightRadius: 18, padding: 18, maxHeight: '85%' },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
+  badge: { backgroundColor: '#EEF2FF', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
+  badgeText: { color: '#4F46E5', fontWeight: '800', fontSize: 10, letterSpacing: 0.5 },
+  status: { flex: 1, fontWeight: '800', fontSize: 15, color: '#0F172A' },
+  leadBox: { backgroundColor: '#F8FAFC', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#E2E8F0' },
+  leadName: { fontSize: 17, fontWeight: '800', color: '#0F172A' },
+  leadMeta: { fontSize: 12, color: '#475569', marginTop: 3 },
+  lastNote: { fontSize: 12, color: '#334155', marginTop: 8, fontStyle: 'italic' },
+  link: { color: '#4F46E5', fontWeight: '700', marginTop: 8, fontSize: 12 },
+  section: { marginTop: 14, gap: 10 },
+  input: { borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 10, padding: 10, fontSize: 14, color: '#0F172A' },
+  primaryBtn: { backgroundColor: '#4F46E5', borderRadius: 10, paddingVertical: 12, alignItems: 'center' },
+  primaryText: { color: '#FFF', fontWeight: '800' },
+  secondaryBtn: { borderWidth: 1, borderColor: '#C7D2FE', borderRadius: 10, paddingVertical: 10, alignItems: 'center' },
+  secondaryText: { color: '#4F46E5', fontWeight: '700' },
+  hint: { fontSize: 11, color: '#94A3B8', textAlign: 'center' },
+});

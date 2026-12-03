@@ -21,6 +21,7 @@ import { FontAwesome5 } from '@expo/vector-icons';
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import client from '../src/api/client';
 import { Audio } from 'expo-av';
+import SmartfloCallButton from '../src/components/SmartfloCallButton';
 
 interface InteractionItem {
   id: number;
@@ -32,6 +33,8 @@ interface InteractionItem {
   call_duration?: number;
   call_direction?: string;
   call_status?: string;
+  telephony_provider?: string | null;
+  recording_url?: string | null;
 }
 
 export default function LeadDetailsScreen() {
@@ -596,6 +599,8 @@ export default function LeadDetailsScreen() {
               <Text style={[styles.contactText, isDark && styles.darkText]} numberOfLines={1}>{student?.email || 'No Email'}</Text>
             </TouchableOpacity>
           </View>
+          {/* Smartflo call (only when enabled for this user); the phone row above stays the SIM call */}
+          {phoneNum ? <SmartfloCallButton leadId={leadId as string} style={{ marginTop: 10 }} /> : null}
         </View>
 
         {/* Call Statistics Summary Card */}
@@ -895,6 +900,11 @@ export default function LeadDetailsScreen() {
                     <View style={styles.timelineHeader}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                         <Text style={[styles.timelineType, isDark && styles.darkText]}>{item.interaction_type}</Text>
+                        {item.telephony_provider === 'SMARTFLO' && (
+                          <View style={{ backgroundColor: '#EEF2FF', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                            <Text style={{ fontSize: 9, fontWeight: '800', color: '#4F46E5' }}>SMARTFLO</Text>
+                          </View>
+                        )}
                         {item.interaction_type === 'WHATSAPP' && (
                           <View style={{
                             backgroundColor: (item.call_status || '').toUpperCase() === 'CONNECTED' ? '#D1FAE5' : '#FEF3C7',
@@ -930,6 +940,15 @@ export default function LeadDetailsScreen() {
                       >
                         <FontAwesome5 name={playingAudio === item.id.toString() ? 'stop-circle' : 'play-circle'} size={14} color="#10B981" />
                         <Text style={styles.audioTextMini}>{playingAudio === item.id.toString() ? 'Playing...' : 'Play Call Recording'}</Text>
+                      </TouchableOpacity>
+                    )}
+                    {!item.audio_recording && item.telephony_provider === 'SMARTFLO' && item.recording_url && (
+                      <TouchableOpacity
+                        style={styles.audioPlayerMini}
+                        onPress={() => playAudio(item.recording_url!, item.id.toString())}
+                      >
+                        <FontAwesome5 name={playingAudio === item.id.toString() ? 'stop-circle' : 'play-circle'} size={14} color="#4F46E5" />
+                        <Text style={styles.audioTextMini}>{playingAudio === item.id.toString() ? 'Playing...' : 'Play Smartflo Recording'}</Text>
                       </TouchableOpacity>
                     )}
                     {item.author_name && (

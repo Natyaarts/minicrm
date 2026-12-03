@@ -1,6 +1,6 @@
 import os
 import struct
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 from datetime import timedelta
@@ -197,21 +197,37 @@ class CallLoggingIntegrationTests(TestCase):
         self.assertIsNotNone(response.data.get('audio_recording'))
         self.assertIsNotNone(response.data.get('recording_file_or_url'))
         
-        # Test provider URL via webhook
-        resp_webhook = self.client.post('/api/crm/telephony/webhook/', {
-            'Direction': 'INBOUND',
-            'From': '+919876543210',
-            'To': '+919876500001',
-            'CallDuration': '115',
-            'CallStatus': 'completed',
-            'RecordingUrl': 'https://telephony.provider.com/rec/incoming123.mp3',
-            'CallSid': 'call_inc_sid_123'
-        })
+        # Test provider URL via webhook (the webhook requires CRM_TELEPHONY_WEBHOOK_SECRET in its header)
+        with override_settings(CRM_TELEPHONY_WEBHOOK_SECRET='test-crm-telephony-secret'):
+            resp_webhook = self.client.post('/api/crm/telephony/webhook/', {
+                'Direction': 'INBOUND',
+                'From': '+919876543210',
+                'To': '+919876500001',
+                'CallDuration': '115',
+                'CallStatus': 'completed',
+                'RecordingUrl': 'https://telephony.provider.com/rec/incoming123.mp3',
+                'CallSid': 'call_inc_sid_123'
+            }, HTTP_X_CRM_TELEPHONY_SECRET='test-crm-telephony-secret')
         self.assertEqual(resp_webhook.status_code, status.HTTP_201_CREATED)
         log = LeadInteraction.objects.get(provider_call_id='call_inc_sid_123')
         self.assertEqual(log.recording_url, 'https://telephony.provider.com/rec/incoming123.mp3')
         self.assertEqual(log.call_direction, 'INCOMING')
         self.assertEqual(log.student, self.lead)
+
+    def test_07a_telephony_webhook_rejects_missing_or_wrong_secret(self):
+        """The generic telephony webhook stores nothing without the right X-CRM-Telephony-Secret header."""
+        payload = {'Direction': 'INBOUND', 'From': '+919876543210', 'CallStatus': 'completed',
+                   'CallDuration': '10', 'CallSid': 'call_secret_check'}
+        self.client.force_authenticate(user=None)
+        with override_settings(CRM_TELEPHONY_WEBHOOK_SECRET='test-crm-telephony-secret'):
+            missing = self.client.post('/api/crm/telephony/webhook/', payload)
+            wrong = self.client.post('/api/crm/telephony/webhook/', payload, HTTP_X_CRM_TELEPHONY_SECRET='nope')
+        with override_settings(CRM_TELEPHONY_WEBHOOK_SECRET=''):
+            unconfigured = self.client.post('/api/crm/telephony/webhook/', payload, HTTP_X_CRM_TELEPHONY_SECRET='')
+        self.assertEqual(missing.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(wrong.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(unconfigured.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(LeadInteraction.objects.filter(provider_call_id='call_secret_check').exists())
 
     def test_08_outgoing_recording_file_and_url(self):
         """8. Outgoing recording is stored and accessible"""

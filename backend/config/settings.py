@@ -71,6 +71,7 @@ INSTALLED_APPS = [
     'leaves',
     'finance',
     'crm',
+    'telephony',
 ]
 
 MIDDLEWARE = [
@@ -379,3 +380,29 @@ META_TEST_EVENT_CODE = os.environ.get('META_TEST_EVENT_CODE', '')
 GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '')
 GOOGLE_CLIENT_SECRET = os.environ.get('GOOGLE_CLIENT_SECRET', '')
 GOOGLE_REDIRECT_URI = os.environ.get('GOOGLE_REDIRECT_URI', 'https://natyaarts.org/api/crm/google/callback/')
+
+# Tata Smartflo telephony (sales only). Off by default: with SMARTFLO_ENABLED False nothing changes.
+SMARTFLO_ENABLED = os.environ.get('SMARTFLO_ENABLED', 'False').lower() in ('true', '1', 't')
+SMARTFLO_BASE_URL = os.environ.get('SMARTFLO_BASE_URL', 'https://api-smartflo.tatateleservices.com')
+# Either a portal API token, or login credentials (token fetched and refreshed automatically)
+SMARTFLO_API_TOKEN = os.environ.get('SMARTFLO_API_TOKEN', '')
+SMARTFLO_LOGIN_EMAIL = os.environ.get('SMARTFLO_LOGIN_EMAIL', '')
+SMARTFLO_LOGIN_PASSWORD = os.environ.get('SMARTFLO_LOGIN_PASSWORD', '')
+# Smartflo docs show both 'Authorization: <token>' and 'Authorization: Bearer <token>'; '' = raw token
+SMARTFLO_AUTH_SCHEME = os.environ.get('SMARTFLO_AUTH_SCHEME', 'Bearer')
+# Number format sent to Smartflo: digits (919876543210) | e164 (+919876543210) | national (9876543210)
+SMARTFLO_NUMBER_FORMAT = os.environ.get('SMARTFLO_NUMBER_FORMAT', 'digits')
+SMARTFLO_WEBHOOK_SECRET = os.environ.get('SMARTFLO_WEBHOOK_SECRET', '')
+SMARTFLO_WEBHOOK_SECRET_HEADER = os.environ.get('SMARTFLO_WEBHOOK_SECRET_HEADER', 'X-Smartflo-Secret')
+SMARTFLO_ALLOWED_IPS = os.environ.get('SMARTFLO_ALLOWED_IPS', '')  # comma separated; empty = no IP check
+SMARTFLO_TIMEZONE = os.environ.get('SMARTFLO_TIMEZONE', 'Asia/Kolkata')  # for timestamps without a zone
+SMARTFLO_REQUEST_TIMEOUT = os.environ.get('SMARTFLO_REQUEST_TIMEOUT', '15')
+# Caller ID when a SUPER_ADMIN uses click-to-call: 'owner' = the lead owner's Smartflo number (the number
+# the lead knows), falling back to the superadmin's own number; 'own' = always the superadmin's own number
+SMARTFLO_ADMIN_CALLER_ID_MODE = os.environ.get('SMARTFLO_ADMIN_CALLER_ID_MODE', 'owner')
+# Public origin used in the recording links stored on call rows (players need an absolute URL)
+SMARTFLO_PUBLIC_BASE_URL = os.environ.get('SMARTFLO_PUBLIC_BASE_URL', 'https://natyaarts.org')
+
+# Generic telephony webhook /api/crm/telephony/webhook/: callers must send this in X-CRM-Telephony-Secret.
+# Empty = every request is rejected.
+CRM_TELEPHONY_WEBHOOK_SECRET = os.environ.get('CRM_TELEPHONY_WEBHOOK_SECRET', '')

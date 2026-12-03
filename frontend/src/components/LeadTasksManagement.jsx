@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
+import SmartfloCallButton from './SmartfloCallButton';
 
 const STATUS_CONFIG = {
     PENDING: { label: 'Pending', badgeClass: 'bg-amber-50 text-amber-700 border-amber-200' },
@@ -835,6 +836,9 @@ export default function LeadTasksManagement({ onLeadClick }) {
                                                             </div>
 
                                                             <div className="flex flex-wrap items-center gap-3 mt-1.5 text-xs text-slate-500">
+                                                                {item.mobile && (
+                                                                    <SmartfloCallButton leadId={item.lead} />
+                                                                )}
                                                                 {item.mobile && (
                                                                     <a href={`tel:${item.mobile}`} className="flex items-center gap-1 hover:text-indigo-600">
                                                                         <Phone size={12} /> {item.mobile}

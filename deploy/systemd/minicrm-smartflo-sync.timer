@@ -1,0 +1,15 @@
+# Runs minicrm-smartflo-sync.service every 15 minutes (each run looks back 120 minutes, so a missed or
+# failed run is covered by the next ones). Persistent=true: one catch-up run after a reboot.
+
+[Unit]
+Description=MiniCRM - run Smartflo call records sync every 15 minutes
+
+[Timer]
+# :00, :15, :30, :45 (Persistent= only works with OnCalendar=)
+OnCalendar=*:0/15
+Persistent=true
+RandomizedDelaySec=30
+Unit=minicrm-smartflo-sync.service
+
+[Install]
+WantedBy=timers.target

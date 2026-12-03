@@ -14,6 +14,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import client from '../src/api/client';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { requestDefaultDialerRole, checkIsDefaultDialer } from '../src/utils/CallManager';
+import SmartfloCallButton from '../src/components/SmartfloCallButton';
 
 const getLocalDateString = () => {
   const d = new Date();
@@ -4202,6 +4203,7 @@ export default function ModuleDetailScreen() {
                       <TouchableOpacity onPress={() => router.push(`/lead-details?leadId=${lead.id}`)}>
                         <FontAwesome5 name="eye" size={12} color="#718096" />
                       </TouchableOpacity>
+                      <SmartfloCallButton leadId={lead.id} compact />
                       <TouchableOpacity onPress={() => router.push(`/dialpad?leadId=${lead.id}&phone=${lead.phone}`)}>
                         <FontAwesome5 name="phone" size={12} color="#718096" />
                       </TouchableOpacity>

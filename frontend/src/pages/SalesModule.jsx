@@ -15,6 +15,8 @@ import CRMTasks from '../components/CRMTasks';
 import LeadTasksManagement from '../components/LeadTasksManagement';
 import CRMCampaigns from '../components/CRMCampaigns';
 import StatLeadsModal from '../components/StatLeadsModal';
+import SmartfloCallButton from '../components/SmartfloCallButton';
+import SmartfloInteractionBadge, { SmartfloRecordingPlayer } from '../components/SmartfloInteractionBadge';
 
 
 // UI Components
@@ -1928,7 +1930,12 @@ const SalesModule = () => {
                                                             </div>
                                                         </td>
                                                         <td className="px-6 py-3.5">
-                                                            <div className="text-slate-700 font-medium">{student.mobile}</div>
+                                                            <div className="text-slate-700 font-medium flex items-center gap-1">
+                                                                <span>{student.mobile}</span>
+                                                                {student.mobile && (
+                                                                    <SmartfloCallButton leadId={student.id} variant="icon" assignedTo={student.assigned_to ?? null} />
+                                                                )}
+                                                            </div>
                                                             <div className="text-[10px] text-slate-400">{student.email}</div>
                                                             <div className="text-[10px] text-slate-500">Available time: {student.preferred_contact_time || '—'}</div>
                                                         </td>
@@ -2738,6 +2745,9 @@ const SalesModule = () => {
                                         <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">Contact Info</h3>
                                         <div className="flex gap-2">
                                             {selectedStudentProfile.mobile && (
+                                                <SmartfloCallButton leadId={selectedStudentProfile.id} compact />
+                                            )}
+                                            {selectedStudentProfile.mobile && (
                                                 <a href={`tel:${selectedStudentProfile.mobile}`} title="Call" className="p-1.5 bg-white border border-slate-200 rounded-md text-slate-500 hover:text-indigo-600 hover:border-indigo-200 transition-colors shadow-sm">
                                                     <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z" /></svg>
                                                 </a>
@@ -3026,7 +3036,7 @@ const SalesModule = () => {
                                                     </div>
                                                     <div className="flex-1">
                                                         <div className="flex justify-between items-start mb-0.5">
-                                                            <p className="text-xs font-bold text-slate-800">{interaction.interaction_type}</p>
+                                                            <p className="text-xs font-bold text-slate-800">{interaction.interaction_type}<SmartfloInteractionBadge interaction={interaction} /></p>
                                                             <p className="text-[10px] text-slate-400 font-medium">
                                                                 {new Date(interaction.date).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
                                                             </p>
@@ -3043,6 +3053,7 @@ const SalesModule = () => {
                                                                 </audio>
                                                             </div>
                                                         )}
+                                                        <SmartfloRecordingPlayer interaction={interaction} />
                                                         {interaction.author_name && (
                                                             <p className="text-[9px] text-slate-400 mt-1 italic">Logged by {interaction.author_name}</p>
                                                         )}

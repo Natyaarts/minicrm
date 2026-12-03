@@ -24,7 +24,8 @@ import {
     CheckSquare,
     Bell,
     Star,
-    PieChart
+    PieChart,
+    PhoneCall
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -83,6 +84,7 @@ const sidebarSections = [
         items: [
             { icon: UserCircle, label: 'Staff Directory', path: '/users', module: 'STAFF_DIRECTORY' },
             { icon: Wallet, label: 'Finance Manager', path: '/finance', module: 'ADMIN' },
+            { icon: PhoneCall, label: 'Smartflo Agents', path: '/admin/smartflo-agents', module: 'ADMIN', superAdminOnly: true },
         ]
     }
 ];
@@ -106,6 +108,7 @@ function Sidebar({ isMobileMenuOpen, setIsMobileMenuOpen }) {
 
     const checkPermission = (item) => {
         if (!user) return false;
+        if (item.superAdminOnly) return user.role === 'SUPER_ADMIN';
         if (['SUPER_ADMIN', 'ADMIN'].includes(user.role) || user.is_superuser) return true;
         if (user.role === 'TEAM_LEAD' && (item.module === 'SALES' || item.module?.startsWith('CRM_'))) return true;
         if (item.label === 'Dashboard' && user.role === 'STUDENT') return false;

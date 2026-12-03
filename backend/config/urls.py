@@ -30,6 +30,7 @@ urlpatterns = [
     path('api/leaves/', include('leaves.urls')),
     path('api/finance/', include('finance.urls')),
     path('api/crm/', include('crm.urls')),
+    path('api/telephony/', include('telephony.urls')),
     path('api/', include('core.urls')),
 ]
 

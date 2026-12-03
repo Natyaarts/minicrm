@@ -3,6 +3,7 @@ import { PhoneIncoming, PhoneOutgoing, PhoneMissed, PhoneOff, Clock, Users, Phon
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend } from 'recharts';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
+import CreateLeadFromCallButton from './CreateLeadFromCallButton';
 
 const CallAnalyticsDashboard = () => {
     const { user } = useAuth();
@@ -465,6 +466,7 @@ const CallAnalyticsDashboard = () => {
                                                             Unmatched
                                                         </span>
                                                     )}
+                                                    {!call.is_matched && <CreateLeadFromCallButton interactionId={call.id} />}
                                                 </div>
                                                 {call.phone_number && (
                                                     <span className="text-xs text-slate-400 mt-0.5">{call.phone_number}</span>

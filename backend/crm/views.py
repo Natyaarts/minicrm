@@ -279,7 +279,7 @@ class DashboardStatsView(APIView):
                     pass
 
             # Call Duration Metrics for department calls (strictly matching the sales reps in the leaderboard)
-            interactions_qs = LeadInteraction.objects.filter(author__in=sales_reps, interaction_type='CALL')
+            interactions_qs = LeadInteraction.objects.filter(author__in=sales_reps, interaction_type='CALL').exclude(telephony_provider='MOBILE_DUPLICATE')
             if start_date:
                 parsed_start = parse_date(start_date)
                 if parsed_start:
@@ -348,7 +348,7 @@ class DashboardStatsView(APIView):
                 rep_leads = rep_students.count()
                 
                 # Filter interactions strictly by author (sales rep) and call date
-                rep_interactions = LeadInteraction.objects.filter(author=rep, interaction_type='CALL')
+                rep_interactions = LeadInteraction.objects.filter(author=rep, interaction_type='CALL').exclude(telephony_provider='MOBILE_DUPLICATE')
                 if start_date:
                     parsed_start = parse_date(start_date)
                     if parsed_start:
@@ -565,7 +565,8 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
             if str(student_id).lower() in ['null', 'none', 'unmatched', '0']:
                 queryset = queryset.filter(student__isnull=True)
             else:
-                queryset = queryset.filter(student_id=student_id)
+                # Lead timeline: hide the phone's copy of a Smartflo call (row kept, display only)
+                queryset = queryset.filter(student_id=student_id).exclude(telephony_provider='MOBILE_DUPLICATE')
             
         interaction_type = self.request.query_params.get('interaction_type', None)
         if interaction_type:
@@ -767,6 +768,15 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
         if not student and customer_number:
             student, is_matched = match_lead_by_phone(customer_number)
 
+        # Smartflo: the phone's copy of a call to/from the salesperson's own Smartflo number is kept but
+        # marked MOBILE_DUPLICATE (the webhook logs the real call). Unchanged unless SMARTFLO_ENABLED.
+        from telephony.guards import mobile_call_provider
+        telephony_provider = mobile_call_provider(
+            request.user, [customer_number, caller_number, receiver_number],
+            request.data.get('telephony_provider', 'MOBILE_APP'),
+            direction=call_direction, when=request.data.get('start_time'),
+        )
+
         # Guaranteed persistence - Call is created FIRST
         interaction = LeadInteraction.objects.create(
             student=student,
@@ -784,7 +794,7 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
             recording_url=rec_url,
             provider_call_id=provider_call_id,
             provider_event_id=request.data.get('provider_event_id'),
-            telephony_provider=request.data.get('telephony_provider', 'MOBILE_APP'),
+            telephony_provider=telephony_provider,
             is_matched=is_matched,
             notes=notes,
             audio_recording=audio_file,
@@ -1476,7 +1486,7 @@ class BDEReportView(APIView):
                 Q(created_at__isnull=True, user__date_joined__date__lte=parsed_end)
             )
 
-        interactions = LeadInteraction.objects.filter(author=bde).select_related('student', 'student__user')
+        interactions = LeadInteraction.objects.filter(author=bde).exclude(telephony_provider='MOBILE_DUPLICATE').select_related('student', 'student__user')
         if start_date:
             parsed_start = parse_date(start_date)
             if parsed_start:
@@ -1580,7 +1590,7 @@ class BDEReportView(APIView):
         lead_interactions_qs = LeadInteraction.objects.filter(
             student_id__in=lead_ids,
             author=bde
-        )
+        ).exclude(telephony_provider='MOBILE_DUPLICATE')
         if start_date:
             parsed_start = parse_date(start_date)
             if parsed_start:
@@ -2068,7 +2078,7 @@ class CallAnalyticsView(APIView):
         if not (request.user.is_superuser or request.user.is_staff or request.user.role in allowed_roles):
             return Response({"error": "Unauthorized access to call analytics"}, status=status.HTTP_403_FORBIDDEN)
 
-        interactions = LeadInteraction.objects.filter(interaction_type='CALL')
+        interactions = LeadInteraction.objects.filter(interaction_type='CALL').exclude(telephony_provider='MOBILE_DUPLICATE')
         from .utils import check_is_sales_manager
         is_sales_mgr = check_is_sales_manager(request.user)
         if request.user.role == 'SALES' and not is_sales_mgr:
