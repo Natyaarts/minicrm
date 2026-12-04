@@ -588,3 +588,112 @@ class AttendanceComprehensiveTests(APITestCase):
         self.assertEqual(res_unfiltered.data.get('count'), 38)
         self.assertEqual(len(res_unfiltered.data.get('results')), 20)
         self.assertIsNotNone(res_unfiltered.data.get('next'))
+
+
+class AttendanceEditClockOutTests(APITestCase):
+    """Tests for the SUPER_ADMIN-only PATCH /api/hrms/attendance/{id}/edit_clock_out/ action."""
+
+    def setUp(self):
+        from hrms.models import EmployeeProfile
+        self.superadmin_user = User.objects.create_user(
+            username="eco_superadmin", email="eco_sa@example.com", password="password123", role="SUPER_ADMIN"
+        )
+        self.admin_user = User.objects.create_user(
+            username="eco_admin", email="eco_admin@example.com", password="password123", role="ADMIN"
+        )
+        self.emp_user = User.objects.create_user(
+            username="eco_emp", email="eco_emp@example.com", password="password123", role="EMPLOYEE"
+        )
+        self.emp_profile = EmployeeProfile.objects.get(user=self.emp_user)
+        self.past_date = datetime.date(2026, 9, 10)
+        self.attendance = Attendance.objects.create(
+            employee=self.emp_profile,
+            date=self.past_date,
+            clock_in=datetime.time(9, 30),
+            clock_out=datetime.time(13, 0),
+            status='PRESENT',
+            notes='original note',
+        )
+
+    def _url(self, att_id=None):
+        return f'/api/hrms/attendance/{att_id or self.attendance.id}/edit_clock_out/'
+
+    def test_superadmin_can_edit_clock_out(self):
+        self.client.force_authenticate(user=self.superadmin_user)
+        res = self.client.patch(self._url(), {'clock_out': '18:45'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.data['clock_out'], '18:45:00')
+        self.attendance.refresh_from_db()
+        self.assertEqual(self.attendance.clock_out, datetime.time(18, 45))
+        # Status and notes must be untouched
+        self.assertEqual(self.attendance.status, 'PRESENT')
+        self.assertEqual(self.attendance.notes, 'original note')
+
+    def test_edit_creates_log_row(self):
+        from hrms.models import AttendanceEditLog
+        self.client.force_authenticate(user=self.superadmin_user)
+        res = self.client.patch(self._url(), {'clock_out': '18:45'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        logs = AttendanceEditLog.objects.filter(attendance=self.attendance)
+        self.assertEqual(logs.count(), 1)
+        log = logs.first()
+        self.assertEqual(log.field, 'clock_out')
+        self.assertEqual(log.old_value, '13:00:00')
+        self.assertEqual(log.new_value, '18:45:00')
+        self.assertEqual(log.edited_by, self.superadmin_user)
+
+    def test_admin_forbidden(self):
+        self.client.force_authenticate(user=self.admin_user)
+        res = self.client.patch(self._url(), {'clock_out': '18:45'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.attendance.refresh_from_db()
+        self.assertEqual(self.attendance.clock_out, datetime.time(13, 0))
+
+    def test_superuser_flag_without_superadmin_role_forbidden(self):
+        self.admin_user.is_superuser = True
+        self.admin_user.save()
+        self.client.force_authenticate(user=self.admin_user)
+        res = self.client.patch(self._url(), {'clock_out': '18:45'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_employee_forbidden(self):
+        self.client.force_authenticate(user=self.emp_user)
+        res = self.client.patch(self._url(), {'clock_out': '18:45'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.attendance.refresh_from_db()
+        self.assertEqual(self.attendance.clock_out, datetime.time(13, 0))
+
+    def test_clock_out_before_clock_in_rejected(self):
+        from hrms.models import AttendanceEditLog
+        self.client.force_authenticate(user=self.superadmin_user)
+        res = self.client.patch(self._url(), {'clock_out': '08:00'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('error', res.data)
+        self.attendance.refresh_from_db()
+        self.assertEqual(self.attendance.clock_out, datetime.time(13, 0))
+        self.assertFalse(AttendanceEditLog.objects.exists())
+
+    def test_record_without_clock_in_rejected(self):
+        att = Attendance.objects.create(
+            employee=self.emp_profile, date=datetime.date(2026, 9, 11), status='ABSENT'
+        )
+        self.client.force_authenticate(user=self.superadmin_user)
+        res = self.client.patch(self._url(att.id), {'clock_out': '18:00'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('error', res.data)
+
+    def test_missing_or_invalid_clock_out_rejected(self):
+        self.client.force_authenticate(user=self.superadmin_user)
+        for payload in ({}, {'clock_out': ''}, {'clock_out': 'abc'}, {'clock_out': '25:00'}, {'clock_out': '18:75'}):
+            res = self.client.patch(self._url(), payload, format='json')
+            self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST, payload)
+
+    def test_future_date_rejected(self):
+        att = Attendance.objects.create(
+            employee=self.emp_profile,
+            date=timezone.now().date() + datetime.timedelta(days=5),
+            clock_in=datetime.time(9, 0),
+        )
+        self.client.force_authenticate(user=self.superadmin_user)
+        res = self.client.patch(self._url(att.id), {'clock_out': '18:00'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)

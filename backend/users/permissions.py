@@ -12,6 +12,19 @@ class IsSuperAdminUser(permissions.BasePermission):
         )
 
 
+class IsSuperAdminRole(permissions.BasePermission):
+    """
+    Allows access only to users whose role is SUPER_ADMIN.
+    Stricter than IsSuperAdminUser: is_superuser alone does NOT grant access.
+    """
+    def has_permission(self, request, view):
+        return bool(
+            request.user and
+            request.user.is_authenticated and
+            getattr(request.user, 'role', None) == 'SUPER_ADMIN'
+        )
+
+
 class IsAdminOrSuperAdmin(permissions.BasePermission):
     """
     Allows access only to Admin and Super Admin users.

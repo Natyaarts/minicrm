@@ -14,7 +14,8 @@ import {
     User,
     Download,
     UserX,
-    PlusCircle
+    PlusCircle,
+    Pencil
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
@@ -72,8 +73,14 @@ const AttendanceModule = () => {
     const [manualForm, setManualForm] = useState({ employee_id: '', date: todayStr, clock_in: '09:30', clock_out: '', status: 'PRESENT' });
     const [manualLoading, setManualLoading] = useState(false);
     const [manualMsg, setManualMsg] = useState(null);
+    // Edit Punch Out modal state (SUPER_ADMIN only)
+    const [editPunchOutLog, setEditPunchOutLog] = useState(null);
+    const [editPunchOutValue, setEditPunchOutValue] = useState('');
+    const [editPunchOutLoading, setEditPunchOutLoading] = useState(false);
+    const [editPunchOutMsg, setEditPunchOutMsg] = useState(null);
 
     const isAdmin = authUser?.role === 'SUPER_ADMIN' || authUser?.role === 'ADMIN';
+    const isSuperAdmin = authUser?.role === 'SUPER_ADMIN';
 
     useEffect(() => {
         if (isAdmin) {
@@ -332,6 +339,29 @@ const AttendanceModule = () => {
         }
     };
 
+    const openEditPunchOut = (log) => {
+        setEditPunchOutLog(log);
+        setEditPunchOutValue(log.clock_out ? log.clock_out.slice(0, 5) : '');
+        setEditPunchOutMsg(null);
+    };
+
+    const handleEditPunchOut = async (e) => {
+        e.preventDefault();
+        if (!editPunchOutLog) return;
+        setEditPunchOutLoading(true);
+        setEditPunchOutMsg(null);
+        try {
+            await api.patch(`hrms/attendance/${editPunchOutLog.id}/edit_clock_out/`, { clock_out: editPunchOutValue });
+            setEditPunchOutMsg({ type: 'success', text: 'Punch out updated successfully!' });
+            fetchAttendance(page, searchTerm);
+            setTimeout(() => { setEditPunchOutLog(null); setEditPunchOutMsg(null); }, 1500);
+        } catch (err) {
+            setEditPunchOutMsg({ type: 'error', text: err.response?.data?.error || err.response?.data?.detail || 'Failed to update punch out.' });
+        } finally {
+            setEditPunchOutLoading(false);
+        }
+    };
+
     return (
         <div className="space-y-6 animate-fadeIn px-2 md:px-0 pb-20 relative">
             {/* Manual Entry Modal */}
@@ -457,6 +487,80 @@ const AttendanceModule = () => {
                                         className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all disabled:opacity-50"
                                     >
                                         {manualLoading ? 'Saving...' : 'Save Attendance'}
+                                    </button>
+                                </div>
+                            </form>
+                        </motion.div>
+                    </motion.div>
+                )}
+            </AnimatePresence>,
+            document.body
+            )}
+            {/* Edit Punch Out Modal (SUPER_ADMIN only) */}
+            {createPortal(
+            <AnimatePresence>
+                {editPunchOutLog && (
+                    <motion.div
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        exit={{ opacity: 0 }}
+                        className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+                        onClick={(e) => { if (e.target === e.currentTarget) setEditPunchOutLog(null); }}
+                    >
+                        <motion.div
+                            initial={{ scale: 0.9, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            exit={{ scale: 0.9, opacity: 0 }}
+                            className="modal-card bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden"
+                        >
+                            <div className="bg-gradient-to-r from-indigo-600 to-violet-600 px-6 py-4 flex items-center justify-between text-white">
+                                <div className="flex items-center space-x-2">
+                                    <Pencil size={18} />
+                                    <h3 className="font-bold text-base">Edit Punch Out</h3>
+                                </div>
+                                <button onClick={() => setEditPunchOutLog(null)} className="text-white/80 hover:text-white">
+                                    <XCircle size={20} />
+                                </button>
+                            </div>
+
+                            <form onSubmit={handleEditPunchOut} className="p-6 space-y-4">
+                                {editPunchOutMsg && (
+                                    <div className={`p-3 rounded-lg text-xs font-medium ${editPunchOutMsg.type === 'success' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'}`}>
+                                        {editPunchOutMsg.text}
+                                    </div>
+                                )}
+
+                                <p className="text-xs text-slate-600">
+                                    <span className="font-semibold text-slate-800">{editPunchOutLog.employee_name}</span>
+                                    {' • '}{editPunchOutLog.date}
+                                    {' • '}Punch In: <span className="font-semibold text-slate-800">{editPunchOutLog.clock_in ? editPunchOutLog.clock_in.slice(0, 5) : '--:--'}</span>
+                                </p>
+
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Punch Out (HH:MM) *</label>
+                                    <input
+                                        type="time"
+                                        value={editPunchOutValue}
+                                        onChange={(e) => setEditPunchOutValue(e.target.value)}
+                                        className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-sm focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                                        required
+                                    />
+                                </div>
+
+                                <div className="flex justify-end gap-3 pt-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => setEditPunchOutLog(null)}
+                                        className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={editPunchOutLoading}
+                                        className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all disabled:opacity-50"
+                                    >
+                                        {editPunchOutLoading ? 'Saving...' : 'Save'}
                                     </button>
                                 </div>
                             </form>
@@ -978,6 +1082,16 @@ const AttendanceModule = () => {
                                                             })()
                                                         : '--:--'}
                                                     </span>
+                                                    {isSuperAdmin && activeTab === 'master' && log.clock_in && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openEditPunchOut(log)}
+                                                            title="Edit Punch Out"
+                                                            className="ml-2 p-1 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors align-middle"
+                                                        >
+                                                            <Pencil size={12} />
+                                                        </button>
+                                                    )}
                                                 </td>
                                                 <td className="px-5 py-3">
                                                     <span className="text-xs font-semibold text-slate-600">

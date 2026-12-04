@@ -168,6 +168,20 @@ class Attendance(models.Model):
     def __str__(self):
         return f"{self.employee.user.username} - {self.date}"
 
+class AttendanceEditLog(models.Model):
+    attendance = models.ForeignKey(Attendance, on_delete=models.CASCADE, related_name='edit_logs')
+    field = models.CharField(max_length=50)
+    old_value = models.CharField(max_length=255, blank=True, null=True)
+    new_value = models.CharField(max_length=255, blank=True, null=True)
+    edited_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='attendance_edits')
+    edited_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-edited_at']
+
+    def __str__(self):
+        return f"{self.attendance} - {self.field}: {self.old_value} -> {self.new_value}"
+
 class Task(models.Model):
     STATUS_CHOICES = (
         ('TODO', 'To Do'),

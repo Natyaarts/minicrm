@@ -12,6 +12,9 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.utils import timezone
 from datetime import datetime
+from django.db import transaction
+from users.permissions import IsSuperAdminRole
+from .models import AttendanceEditLog
 
 class ShiftSettingViewSet(viewsets.ModelViewSet):
     queryset = ShiftSetting.objects.all()
@@ -420,6 +423,52 @@ class AttendanceViewSet(viewsets.ModelViewSet):
             "message": f"{action_word} attendance for {profile.user.get_full_name() or profile.user.username} on {entry_date}",
             "attendance": AttendanceSerializer(attendance).data
         })
+
+    @action(detail=True, methods=['patch'], permission_classes=[IsSuperAdminRole])
+    def edit_clock_out(self, request, pk=None):
+        """SUPER_ADMIN only: correct the clock-out (punch out) time of an existing attendance record."""
+        import re
+        from zoneinfo import ZoneInfo
+        from datetime import time as time_type
+
+        clock_out_str = request.data.get('clock_out')
+        if not clock_out_str or not isinstance(clock_out_str, str):
+            return Response({"error": "clock_out is required (HH:MM)"}, status=400)
+
+        match = re.fullmatch(r'(\d{1,2}):(\d{2})', clock_out_str.strip())
+        if not match:
+            return Response({"error": "Invalid clock_out format. Use HH:MM"}, status=400)
+        hour, minute = int(match.group(1)), int(match.group(2))
+        if hour > 23 or minute > 59:
+            return Response({"error": "Invalid clock_out time. Use HH:MM between 00:00 and 23:59"}, status=400)
+        new_clock_out = time_type(hour, minute)
+
+        pk_value = self.get_object().pk
+        today_ist = timezone.now().astimezone(ZoneInfo('Asia/Kolkata')).date()
+
+        with transaction.atomic():
+            attendance = Attendance.objects.select_for_update().get(pk=pk_value)
+
+            if attendance.date > today_ist:
+                return Response({"error": "Cannot edit punch out for a future date"}, status=400)
+            if not attendance.clock_in:
+                return Response({"error": "This record has no punch in time; punch out cannot be edited"}, status=400)
+            if new_clock_out <= attendance.clock_in:
+                return Response({"error": "Punch out must be later than punch in (same day)"}, status=400)
+
+            old_clock_out = attendance.clock_out
+            attendance.clock_out = new_clock_out
+            attendance.save(update_fields=['clock_out', 'updated_at'])
+
+            AttendanceEditLog.objects.create(
+                attendance=attendance,
+                field='clock_out',
+                old_value=old_clock_out.isoformat() if old_clock_out else None,
+                new_value=new_clock_out.isoformat(),
+                edited_by=request.user,
+            )
+
+        return Response(self.get_serializer(attendance).data)
 
     @action(detail=False, methods=['get'])
     def daily_summary(self, request):
