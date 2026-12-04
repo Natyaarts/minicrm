@@ -759,3 +759,61 @@ def resolve_stage_filter_values(status_param):
             matching_values.update(get_converted_stage_values())
 
     return list(matching_values)
+
+
+# Columns KanbanBoard.jsx falls back to when no PipelineStage rows exist.
+KANBAN_FALLBACK_STAGES = [
+    ('NEW', 'New Lead'),
+    ('FOLLOW_UP', 'Follow-up'),
+    ('PAYMENT_PENDING', 'Payment Pending'),
+    ('CONVERTED', 'Converted'),
+    ('DROPPED', 'Dropped'),
+]
+
+
+def group_lead_statuses_by_stage(raw_statuses, resolver=None):
+    """
+    Group distinct raw lead_status values into Kanban columns.
+
+    Each raw value is resolved once with LeadStatusResolver (the same resolver
+    StudentSerializer uses for lead_stage_id / lead_status_display), so a value
+    lands in exactly one column, or in the unresolved bucket when it is unknown,
+    orphaned, ambiguous (two stages share the name) or DUPLICATE.
+
+    When there are no PipelineStage rows, the KanbanBoard fallback columns are
+    used and matched on exact id or case-insensitive name, as the board does.
+
+    Returns (stage_keys, raws_by_stage, unresolved_raws):
+      stage_keys      column keys (str) in pipeline order
+      raws_by_stage   {stage_key: [raw values]}
+      unresolved_raws [raw values that map to no column]
+    """
+    if resolver is None:
+        resolver = LeadStatusResolver()
+
+    raws_by_stage = {}
+    unresolved_raws = []
+
+    if resolver.stages:
+        stage_keys = [str(s.id) for s in resolver.stages]
+        for raw in raw_statuses:
+            resolved = resolver.resolve(raw)
+            if resolved.is_resolved and resolved.stage_id in resolver.stages_by_id:
+                raws_by_stage.setdefault(resolved.stage_id, []).append(raw)
+            else:
+                unresolved_raws.append(raw)
+        return stage_keys, raws_by_stage, unresolved_raws
+
+    stage_keys = [key for key, _ in KANBAN_FALLBACK_STAGES]
+    for raw in raw_statuses:
+        raw_str = (raw or '').strip()
+        match = next(
+            (key for key, name in KANBAN_FALLBACK_STAGES
+             if raw_str and (raw_str == key or raw_str.lower() == name.lower())),
+            None,
+        )
+        if match:
+            raws_by_stage.setdefault(match, []).append(raw)
+        else:
+            unresolved_raws.append(raw)
+    return stage_keys, raws_by_stage, unresolved_raws

@@ -372,6 +372,28 @@ class BatchViewSet(viewsets.ModelViewSet):
                 
         return Response({'status': 'Session logged successfully'})
 
+
+class StudentListEquivalentPermission(permissions.BasePermission):
+    """
+    Grants access exactly when StudentViewSet would grant its `list` action.
+
+    StudentViewSet.get_permissions() whitelists `list` by action name (mentor and
+    academic roles get IsAuthenticated there), so a new read-only action would
+    otherwise fall through to DynamicRolePermission and differ from the list endpoint.
+    """
+
+    def has_permission(self, request, view):
+        original_action = view.action
+        original_classes = view.permission_classes
+        view.action = 'list'
+        view.permission_classes = type(view).permission_classes
+        try:
+            return all(p.has_permission(request, view) for p in view.get_permissions())
+        finally:
+            view.action = original_action
+            view.permission_classes = original_classes
+
+
 class StudentViewSet(viewsets.ModelViewSet):
     queryset = Student.objects.all()
     serializer_class = StudentSerializer
@@ -962,6 +984,91 @@ class StudentViewSet(viewsets.ModelViewSet):
 
         serializer = self.get_serializer(queryset, many=True)
         return Response(serializer.data)
+
+    @action(detail=False, methods=['get'], permission_classes=[StudentListEquivalentPermission])
+    def board(self, request):
+        """
+        Kanban board data: per-stage counts plus the first `limit` cards of each column.
+
+        Uses the same queryset as the list endpoint (role scoping, filters, search).
+        The number of queries does not depend on the number of students.
+
+        GET /api/students/board/?<list filters>&limit=50
+            -> {"stages": {"<stage_id>": {"count", "cards"}}, "unresolved": {"count", "cards"}, "total"}
+        GET /api/students/board/?<list filters>&stage=<stage_id|unresolved>&offset=50&limit=50
+            -> {"cards": [...], "count": <total in that column>}
+        """
+        from crm.utils import LeadStatusResolver, group_lead_statuses_by_stage
+        from .serializers import KanbanCardSerializer
+
+        def int_param(name, default, minimum, maximum):
+            try:
+                value = int(request.query_params.get(name, default))
+            except (TypeError, ValueError):
+                value = default
+            return max(minimum, min(maximum, value))
+
+        limit = int_param('limit', 50, 1, 100)
+        offset = int_param('offset', 0, 0, 10 ** 9)
+
+        qs = self.filter_queryset(self.get_queryset())
+
+        # One grouped query for every column count
+        raw_counts = {
+            row['lead_status']: row['n']
+            for row in qs.order_by().values('lead_status').annotate(n=Count('id', distinct=True))
+        }
+
+        # Share one resolver with the card serializer, so columns and lead_stage_id agree
+        if not hasattr(request, '_lead_status_resolver'):
+            request._lead_status_resolver = LeadStatusResolver()
+        resolver = request._lead_status_resolver
+        stage_keys, raws_by_stage, unresolved_raws = group_lead_statuses_by_stage(raw_counts.keys(), resolver)
+
+        ordering = qs.query.order_by or ('-id',)
+        context = self.get_serializer_context()
+
+        def column_count(raw_values):
+            return sum(raw_counts[raw] for raw in raw_values)
+
+        def column_cards(raw_values, start):
+            if not raw_values:
+                return []
+            # Filter on the exact raw values of this column; the slim outer query
+            # skips the list endpoint's prefetches and feedback annotations.
+            ids = qs.filter(lead_status__in=list(raw_values)).values('pk')
+            cards_qs = (
+                Student.objects.filter(pk__in=ids)
+                .select_related('user', 'program_type', 'course', 'campaign', 'assigned_to')
+                .order_by(*ordering)[start:start + limit]
+            )
+            return KanbanCardSerializer(cards_qs, many=True, context=context).data
+
+        stage_param = (request.query_params.get('stage') or '').strip()
+        if stage_param:
+            if stage_param == 'unresolved':
+                raw_values = unresolved_raws
+            else:
+                raw_values = raws_by_stage.get(stage_param, [])
+            count = column_count(raw_values)
+            cards = column_cards(raw_values, offset) if offset < count else []
+            return Response({'cards': cards, 'count': count})
+
+        stages_payload = {}
+        for key in stage_keys:
+            raw_values = raws_by_stage.get(key, [])
+            count = column_count(raw_values)
+            stages_payload[key] = {'count': count, 'cards': column_cards(raw_values, 0) if count else []}
+
+        unresolved_count = column_count(unresolved_raws)
+        return Response({
+            'stages': stages_payload,
+            'unresolved': {
+                'count': unresolved_count,
+                'cards': column_cards(unresolved_raws, 0) if unresolved_count else [],
+            },
+            'total': sum(raw_counts.values()),
+        })
 
     def perform_destroy(self, instance):
         user = self.request.user

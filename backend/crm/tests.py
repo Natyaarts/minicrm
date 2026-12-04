@@ -475,3 +475,234 @@ class LeadCountAndFilterAuditTestCase(TestCase):
             res = self.client.get(f'/api/students/?{bad_query}')
             self.assertEqual(res.status_code, 200, f"Unexpected status on {bad_query}")
             self.assertEqual(res.data['count'], 0, f"Expected 0 count on {bad_query}")
+
+
+class KanbanBoardEndpointTestCase(TestCase):
+    """
+    GET /api/students/board/ must give the same columns and counts that KanbanBoard.jsx
+    used to compute by loading /api/students/?page_size=10000 and grouping in the browser.
+    """
+
+    def setUp(self):
+        from datetime import date
+        from core.models import SubProgram, Course, Batch
+        from .models import Campaign, PipelineStage
+
+        self.s_new = PipelineStage.objects.create(name='New Lead', order=1, is_default=True)
+        self.s_follow = PipelineStage.objects.create(name='Follow-up', order=2)
+        self.s_pay = PipelineStage.objects.create(name='Payment Pending', order=3)
+        self.s_conv = PipelineStage.objects.create(name='Converted', order=4)
+        self.s_drop = PipelineStage.objects.create(name='Dropped', order=5)
+
+        self.admin = User.objects.create_user(username='kb_admin', password='x', role='SUPER_ADMIN')
+        self.sales = User.objects.create_user(username='kb_sales', password='x', role='SALES',
+                                              first_name='Priya', last_name='Sharma')
+        self.sales2 = User.objects.create_user(username='kb_sales2', password='x', role='SALES')
+        self.mentor = User.objects.create_user(username='kb_mentor', password='x', role='MENTOR')
+
+        self.prog = Program.objects.create(name='KB Program')
+        self.sub = SubProgram.objects.create(program=self.prog, name='KB Sub')
+        self.course = Course.objects.create(sub_program=self.sub, name='KB Course', fee_amount=1000)
+        self.camp = Campaign.objects.create(name='KB Campaign', section='REGULAR', budget=0)
+        self.batch = Batch.objects.create(name='KB Batch', course=self.course, start_date=date.today(),
+                                          primary_mentor=self.mentor)
+        self.other_batch = Batch.objects.create(name='KB Other', course=self.course, start_date=date.today())
+
+        self._idx = 0
+        statuses = [
+            (self.s_new.id, self.sales, None), ('NEW', self.sales, None), ('new lead', self.sales2, None),
+            (self.s_follow.id, self.sales, None), ('FOLLOW_UP', self.sales2, None), ('Follow-up', self.sales, None),
+            (self.s_pay.id, self.sales2, None), ('PAYMENT_PENDING', self.sales, None),
+            (self.s_conv.id, self.sales, self.batch), ('CONVERTED', self.sales2, self.batch),
+            ('ENROLLED', None, self.other_batch), (self.s_conv.id, self.sales2, self.other_batch),
+            (self.s_drop.id, self.sales, None), ('LOST', None, None),
+            ('99999', self.sales, None), ('SOMETHING_ODD', self.sales2, None), ('', None, None),
+            ('DUPLICATE', None, None),
+        ]
+        for status_val, assignee, batch in statuses:
+            self.make_lead(status_val, assignee, batch)
+        self.make_lead(self.s_new.id, self.sales, None, is_active=False)
+        self.make_lead(self.s_follow.id, self.sales, None, first_name='Ravi', last_name='Rao')
+        self.make_lead(self.s_conv.id, self.sales, self.batch, first_name='Meera', last_name='Rao')
+
+        self.client = APIClient()
+
+    def make_lead(self, status_val, assignee=None, batch=None, is_active=True, first_name=None, last_name='Lead'):
+        self._idx += 1
+        i = self._idx
+        u = User.objects.create_user(username=f'kb_lead_{i}', role='STUDENT')
+        s = Student.objects.create(
+            user=u, crm_student_id=f'KB-{i:04d}', first_name=first_name or f'Lead{i}', last_name=last_name,
+            mobile=f'98{i:08d}', email=f'kb{i}@example.com', program_type=self.prog, sub_program=self.sub,
+            course=self.course, campaign=self.camp, assigned_to=assignee, batch=batch, is_active=is_active,
+            preferred_contact_time='Evening',
+        )
+        # Store the raw status exactly as given (bypasses save() normalisation)
+        Student.objects.filter(pk=s.pk).update(lead_status=str(status_val))
+        return s
+
+    # --- helpers -----------------------------------------------------------
+
+    def old_client_grouping(self, query):
+        """Replicates KanbanBoard.jsx before this change: full list + browser-side matching."""
+        stages = self.client.get('/api/crm/stages/').data
+        stages = sorted(stages.get('results', stages) if isinstance(stages, dict) else stages,
+                        key=lambda s: s['order'])
+        res = self.client.get(f'/api/students/?{query}&page_size=10000')
+        self.assertEqual(res.status_code, 200)
+        leads = res.data['results']
+        counts, mapped = {}, set()
+        for stage in stages:
+            sid = str(stage['id']).strip()
+            sname = (stage['name'] or '').strip().lower()
+            matched = []
+            for lead in leads:
+                raw = (lead.get('lead_status') or '').strip()
+                display = lead.get('lead_status_display')
+                if ((lead.get('lead_stage_id') is not None and str(lead['lead_stage_id']) == sid)
+                        or (display and display.strip().lower() == sname)
+                        or (raw and raw == sid)
+                        or (raw and raw.lower() == sname)):
+                    matched.append(lead)
+            counts[sid] = len(matched)
+            mapped.update(l['id'] for l in matched)
+        unresolved = [l for l in leads if l['id'] not in mapped]
+        return counts, len(unresolved), leads
+
+    def board(self, query='', **extra):
+        params = '&'.join([query] + [f'{k}={v}' for k, v in extra.items()]).strip('&')
+        res = self.client.get(f'/api/students/board/?is_active=true&{params}')
+        self.assertEqual(res.status_code, 200, res.data)
+        return res.data
+
+    def assert_board_matches_old(self, user, query):
+        self.client.force_authenticate(user=user)
+        old_counts, old_unresolved, leads = self.old_client_grouping(f'is_active=true&{query}')
+        data = self.board(query)
+        new_counts = {k: v['count'] for k, v in data['stages'].items()}
+        self.assertEqual(new_counts, old_counts, f'{user.username} {query!r}')
+        self.assertEqual(data['unresolved']['count'], old_unresolved, f'{user.username} {query!r}')
+        self.assertEqual(data['total'], len(leads), f'{user.username} {query!r}')
+        return data
+
+    # --- tests -------------------------------------------------------------
+
+    def test_counts_match_old_client_grouping_for_each_role_and_filter(self):
+        queries = [
+            '',
+            'hide_converted=true',
+            f'lead_status={self.s_follow.id}',
+            f'lead_status={self.s_conv.id}',
+            'search=Rao',
+            'hide_converted=true&search=Rao',
+            f'assigned_to={self.sales.id}',
+        ]
+        for user in (self.admin, self.sales, self.mentor):
+            for query in queries:
+                self.assert_board_matches_old(user, query)
+
+    def test_role_scoping_is_the_same_as_list(self):
+        # Sales sees only own leads; mentor only converted students in own batches
+        self.client.force_authenticate(user=self.sales)
+        data = self.board()
+        all_cards = [c for col in data['stages'].values() for c in col['cards']] + data['unresolved']['cards']
+        self.assertTrue(all_cards)
+        self.assertTrue(all(c['assigned_to_name'] == 'Priya Sharma' for c in all_cards))
+
+        self.client.force_authenticate(user=self.mentor)
+        data = self.board()
+        self.assertEqual(data['total'], 3)  # two converted leads + Meera in the mentor's batch
+        self.assertEqual(data['stages'][str(self.s_conv.id)]['count'], 3)
+
+        self.client.force_authenticate(user=None)
+        self.assertIn(self.client.get('/api/students/board/').status_code, (401, 403))
+
+    def test_card_fields_match_student_serializer(self):
+        self.client.force_authenticate(user=self.admin)
+        list_rows = {r['id']: r for r in self.client.get('/api/students/?page_size=10000').data['results']}
+        data = self.board()
+        fields = ['id', 'first_name', 'last_name', 'crm_student_id', 'program_name', 'course_name',
+                  'preferred_contact_time', 'campaign_name', 'assigned_to_name', 'created_at',
+                  'lead_status', 'lead_stage_id', 'lead_status_display']
+        cards = [c for col in data['stages'].values() for c in col['cards']] + data['unresolved']['cards']
+        self.assertEqual(len(cards), data['total'])
+        for card in cards:
+            self.assertEqual(sorted(card.keys()), sorted(fields))
+            for f in fields:
+                self.assertEqual(card[f], list_rows[card['id']][f], f)
+
+    def test_cards_capped_ordered_and_load_more_has_no_duplicates(self):
+        for _ in range(7):
+            self.make_lead(self.s_pay.id, self.sales)
+        self.client.force_authenticate(user=self.admin)
+        key = str(self.s_pay.id)
+        expected_ids = [s.id for s in Student.objects.filter(
+            is_active=True, lead_status__in=[key, 'PAYMENT_PENDING']).order_by('-id')]
+        self.assertEqual(len(expected_ids), 9)
+
+        data = self.board(limit=3)
+        column = data['stages'][key]
+        self.assertEqual(column['count'], 9)
+        self.assertEqual([c['id'] for c in column['cards']], expected_ids[:3])
+        for col in data['stages'].values():
+            self.assertLessEqual(len(col['cards']), 3)
+
+        seen = [c['id'] for c in column['cards']]
+        for offset in (3, 6):
+            page = self.board(stage=key, offset=offset, limit=3)
+            self.assertEqual(page['count'], 9)
+            self.assertEqual([c['id'] for c in page['cards']], expected_ids[offset:offset + 3])
+            seen += [c['id'] for c in page['cards']]
+        self.assertEqual(seen, expected_ids)
+        self.assertEqual(len(set(seen)), len(seen))
+        self.assertEqual(self.board(stage=key, offset=9, limit=3)['cards'], [])
+
+        unresolved = self.board(stage='unresolved', limit=100)
+        self.assertEqual(unresolved['count'], self.board()['unresolved']['count'])
+        self.assertEqual(len(unresolved['cards']), unresolved['count'])
+
+        # limit is clamped to 1..100, bad values fall back to 50
+        self.assertEqual(len(self.board(stage=key, limit=0)['cards']), 1)
+        self.assertEqual(len(self.board(stage=key, limit='abc')['cards']), 9)
+        self.assertEqual(self.board(stage='424242')['count'], 0)
+
+    def test_query_count_does_not_grow_with_students(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        Student.objects.all().delete()
+        stage_ids = [self.s_new.id, self.s_follow.id, self.s_pay.id, self.s_conv.id, self.s_drop.id]
+        self.client.force_authenticate(user=self.admin)
+
+        def add(n):
+            for i in range(n):
+                self.make_lead(stage_ids[i % len(stage_ids)], self.sales)
+
+        def measure():
+            with CaptureQueriesContext(connection) as ctx:
+                data = self.board()
+            return len(ctx.captured_queries), data['total']
+
+        add(5)
+        q5, total5 = measure()
+        add(45)
+        q50, total50 = measure()
+        self.assertEqual((total5, total50), (5, 50))
+        self.assertEqual(q5, q50)
+
+    def test_shared_stage_name_is_not_double_counted(self):
+        """
+        Known difference from the old browser grouping: when two stages share a name,
+        the old board counted a lead in both columns (display-name match). The board
+        endpoint puts each lead in exactly one column; a raw status equal to the shared
+        name is ambiguous and goes to unresolved.
+        """
+        from .models import PipelineStage
+        twin = PipelineStage.objects.create(name='Follow-up', order=6)
+        self.client.force_authenticate(user=self.admin)
+        old_counts, old_unresolved, leads = self.old_client_grouping('is_active=true')
+        data = self.board()
+        new_total = sum(c['count'] for c in data['stages'].values()) + data['unresolved']['count']
+        self.assertEqual(new_total, data['total'])  # no double counting
+        self.assertEqual(data['total'], len(leads))
+        self.assertEqual(data['stages'][str(twin.id)]['count'], 0)
+        self.assertGreater(old_counts[str(twin.id)], 0)  # old grouping double-counted here

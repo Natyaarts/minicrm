@@ -777,6 +777,39 @@ class StudentSerializer(serializers.ModelSerializer):
         return instance
 
 
+class KanbanCardSerializer(serializers.ModelSerializer):
+    """
+    Read-only card payload for the Sales Kanban board (GET /api/students/board/).
+
+    Only the fields KanbanBoard.jsx renders. Names and sources match StudentSerializer,
+    and the method fields reuse StudentSerializer's own implementations, so the values
+    are identical to what /api/students/ returns for the same student.
+    Needs select_related('user', 'program_type', 'course', 'campaign', 'assigned_to').
+    """
+    program_name = serializers.CharField(source='program_type.name', read_only=True)
+    course_name = serializers.CharField(source='course.name', read_only=True)
+    campaign_name = serializers.CharField(source='campaign.name', read_only=True)
+    created_at = serializers.DateTimeField(source='user.date_joined', read_only=True)
+    assigned_to_name = serializers.SerializerMethodField()
+    lead_status_display = serializers.SerializerMethodField()
+    lead_stage_id = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Student
+        fields = (
+            'id', 'first_name', 'last_name', 'crm_student_id',
+            'program_name', 'course_name', 'preferred_contact_time', 'campaign_name',
+            'assigned_to_name', 'created_at',
+            'lead_status', 'lead_stage_id', 'lead_status_display',
+        )
+        read_only_fields = fields
+
+    get_assigned_to_name = StudentSerializer.get_assigned_to_name
+    _get_status_resolver = StudentSerializer._get_status_resolver
+    _get_resolved_status = StudentSerializer._get_resolved_status
+    get_lead_status_display = StudentSerializer.get_lead_status_display
+    get_lead_stage_id = StudentSerializer.get_lead_stage_id
+
 
 class StudentFeedbackSerializer(serializers.ModelSerializer):
     mentor_name = serializers.SerializerMethodField()

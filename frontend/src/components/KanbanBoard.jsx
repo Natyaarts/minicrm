@@ -1,8 +1,23 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import api from '../api/axios';
 import { Phone, Mail, FileText, Calendar, Settings, Plus, X, Trash2, UserCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+
+// Cards loaded per column per request (backend default 50, max 100)
+const BOARD_PAGE_SIZE = 50;
+const FILTER_DEBOUNCE_MS = 500;
+const UNRESOLVED_KEY = 'unresolved';
+const EMPTY_COLUMN = { count: 0, cards: [] };
+const EMPTY_BOARD = { stages: {}, unresolved: EMPTY_COLUMN };
+
+const isCanceled = (err) => err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError';
+
+// Cards come back newest first (-id), as in the leads list
+const insertByIdDesc = (cards, card) => {
+    const index = cards.findIndex(c => c.id < card.id);
+    return index === -1 ? [...cards, card] : [...cards.slice(0, index), card, ...cards.slice(index)];
+};
 
 const KanbanBoard = ({
     program,
@@ -21,8 +36,13 @@ const KanbanBoard = ({
 }) => {
     const { user: authUser } = useAuth();
     const [stages, setStages] = useState([]);
-    const [leads, setLeads] = useState([]);
+    const [board, setBoard] = useState(EMPTY_BOARD);
     const [loading, setLoading] = useState(true);
+    const [loadingMore, setLoadingMore] = useState({});
+
+    // Latest board request: older responses are ignored and older requests aborted
+    const requestRef = useRef({ id: 0, controller: null });
+    const hasLoadedRef = useRef(false);
 
     // Settings Modal State
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -31,7 +51,14 @@ const KanbanBoard = ({
     const [isSaving, setIsSaving] = useState(false);
 
     useEffect(() => {
-        fetchStagesAndLeads();
+        // First load is immediate; later filter/search changes are debounced
+        if (!hasLoadedRef.current) {
+            hasLoadedRef.current = true;
+            fetchStagesAndLeads();
+            return undefined;
+        }
+        const timer = setTimeout(() => fetchStagesAndLeads(), FILTER_DEBOUNCE_MS);
+        return () => clearTimeout(timer);
     }, [
         program,
         subProgram,
@@ -48,12 +75,58 @@ const KanbanBoard = ({
         salesSection,
     ]);
 
+    // Abort whatever is in flight when the board unmounts
+    useEffect(() => () => requestRef.current.controller?.abort(), []);
+
+    const buildFilterParams = () => {
+        const params = new URLSearchParams({
+            is_active: (!isTrashView).toString(),
+        });
+        if (program) params.append('program', program);
+        if (subProgram) params.append('sub_program', subProgram);
+        if (course) params.append('course', course);
+        if (campaignId) params.append('campaign_id', campaignId);
+        if (stageFilter) params.append('lead_status', stageFilter);
+        if (assigneeFilter && stageFilter !== 'DUPLICATE') params.append('assigned_to', assigneeFilter);
+        if (contactedFilter) params.append('contacted', contactedFilter);
+        if (searchTerm) params.append('search', searchTerm);
+        if (hideConverted && !stageFilter) params.append('hide_converted', 'true');
+        if (salesSection && salesSection !== 'ALL') params.append('sales_section', salesSection);
+        if (startDate) params.append('start_date', startDate);
+        if (endDate) params.append('end_date', endDate);
+        params.append('limit', String(BOARD_PAGE_SIZE));
+        return params;
+    };
+
+    const startBoardRequest = () => {
+        requestRef.current.controller?.abort();
+        const controller = new AbortController();
+        requestRef.current = { id: requestRef.current.id + 1, controller };
+        return { id: requestRef.current.id, signal: controller.signal };
+    };
+
+    const isCurrentRequest = (id) => requestRef.current.id === id;
+
+    const normalizeBoard = (data) => ({
+        stages: data?.stages || {},
+        unresolved: data?.unresolved || EMPTY_COLUMN,
+    });
+
     const fetchStagesAndLeads = async () => {
+        const { id, signal } = startBoardRequest();
         setLoading(true);
         try {
-            const stageRes = await api.get('crm/stages/').catch(() => ({ data: [] }));
+            const [stageRes, boardRes] = await Promise.all([
+                api.get('crm/stages/', { signal }).catch((err) => {
+                    if (isCanceled(err)) throw err;
+                    return { data: [] };
+                }),
+                api.get(`students/board/?${buildFilterParams().toString()}`, { signal }),
+            ]);
+            if (!isCurrentRequest(id)) return;
+
             let stageData = stageRes.data.results || stageRes.data;
-            
+
             if (!Array.isArray(stageData) || stageData.length === 0) {
                 stageData = [
                     { id: 'NEW', name: 'New Lead', color: '#e2e8f0' },
@@ -66,31 +139,80 @@ const KanbanBoard = ({
                 stageData = stageData.sort((a, b) => a.order - b.order);
             }
             setStages(stageData);
-
-            const params = new URLSearchParams({
-                is_active: (!isTrashView).toString(),
-                page_size: '10000',
-            });
-            if (program) params.append('program', program);
-            if (subProgram) params.append('sub_program', subProgram);
-            if (course) params.append('course', course);
-            if (campaignId) params.append('campaign_id', campaignId);
-            if (stageFilter) params.append('lead_status', stageFilter);
-            if (assigneeFilter && stageFilter !== 'DUPLICATE') params.append('assigned_to', assigneeFilter);
-            if (contactedFilter) params.append('contacted', contactedFilter);
-            if (searchTerm) params.append('search', searchTerm);
-            if (hideConverted && !stageFilter) params.append('hide_converted', 'true');
-            if (salesSection && salesSection !== 'ALL') params.append('sales_section', salesSection);
-            if (startDate) params.append('start_date', startDate);
-            if (endDate) params.append('end_date', endDate);
-
-            const res = await api.get(`students/?${params.toString()}`);
-            const data = res.data.results || res.data || [];
-            setLeads(data);
+            setBoard(normalizeBoard(boardRes.data));
+            setLoadingMore({});
         } catch (err) {
+            if (isCanceled(err) || !isCurrentRequest(id)) return;
             console.error("Failed to fetch Kanban data", err);
         } finally {
-            setLoading(false);
+            if (isCurrentRequest(id)) setLoading(false);
+        }
+    };
+
+    // Background refresh after a drag: update counts and the first page of each
+    // column, keeping cards already loaded with "Load more".
+    const refreshBoardQuietly = async () => {
+        const { id, signal } = startBoardRequest();
+        try {
+            const res = await api.get(`students/board/?${buildFilterParams().toString()}`, { signal });
+            if (!isCurrentRequest(id)) return;
+            const fresh = normalizeBoard(res.data);
+            setBoard(prev => {
+                const merge = (freshColumn, prevColumn) => {
+                    const freshCards = freshColumn.cards || [];
+                    const prevCards = prevColumn?.cards || [];
+                    if (freshCards.length < BOARD_PAGE_SIZE || prevCards.length <= freshCards.length) {
+                        return freshColumn;
+                    }
+                    const freshIds = new Set(freshCards.map(c => c.id));
+                    const lastFreshId = freshCards[freshCards.length - 1].id;
+                    const extra = prevCards.filter(c => !freshIds.has(c.id) && c.id < lastFreshId);
+                    return { ...freshColumn, cards: [...freshCards, ...extra] };
+                };
+                const mergedStages = {};
+                Object.keys(fresh.stages).forEach(key => {
+                    mergedStages[key] = merge(fresh.stages[key], prev.stages[key]);
+                });
+                return { stages: mergedStages, unresolved: merge(fresh.unresolved, prev.unresolved) };
+            });
+            setLoadingMore({});
+        } catch (err) {
+            if (isCanceled(err) || !isCurrentRequest(id)) return;
+            console.error("Failed to refresh Kanban data", err);
+        }
+    };
+
+    const getColumn = (key) => (
+        key === UNRESOLVED_KEY ? board.unresolved : board.stages[key]
+    ) || EMPTY_COLUMN;
+
+    const handleLoadMore = async (key) => {
+        const column = getColumn(key);
+        if (loadingMore[key] || column.cards.length >= column.count) return;
+
+        const { id, controller } = requestRef.current;
+        setLoadingMore(prev => ({ ...prev, [key]: true }));
+        try {
+            const params = buildFilterParams();
+            params.append('stage', key);
+            params.append('offset', String(column.cards.length));
+            const res = await api.get(`students/board/?${params.toString()}`, { signal: controller?.signal });
+            if (!isCurrentRequest(id)) return;
+            const newCards = res.data?.cards || [];
+            const count = res.data?.count ?? column.count;
+            setBoard(prev => {
+                const prevColumn = (key === UNRESOLVED_KEY ? prev.unresolved : prev.stages[key]) || EMPTY_COLUMN;
+                const seen = new Set(prevColumn.cards.map(c => c.id));
+                const updated = { count, cards: [...prevColumn.cards, ...newCards.filter(c => !seen.has(c.id))] };
+                return key === UNRESOLVED_KEY
+                    ? { ...prev, unresolved: updated }
+                    : { ...prev, stages: { ...prev.stages, [key]: updated } };
+            });
+        } catch (err) {
+            if (isCanceled(err) || !isCurrentRequest(id)) return;
+            console.error("Failed to load more leads", err);
+        } finally {
+            if (isCurrentRequest(id)) setLoadingMore(prev => ({ ...prev, [key]: false }));
         }
     };
 
@@ -104,24 +226,55 @@ const KanbanBoard = ({
         if (!leadId || !targetStage || targetStage.id == null) return;
 
         const stageIdVal = targetStage.id.toString();
-        const originalLeads = [...leads];
-        setLeads(leads.map(lead => 
-            lead.id.toString() === leadId.toString()
-                ? {
-                    ...lead,
-                    lead_status: stageIdVal,
-                    lead_stage_id: targetStage.id,
-                    lead_status_display: targetStage.name,
-                    is_lead_status_resolved: true
-                  }
-                : lead
-        ));
+        const originalBoard = board;
+
+        // Find the card's current column
+        const columnKeys = [...Object.keys(board.stages), UNRESOLVED_KEY];
+        const sourceKey = columnKeys.find(key =>
+            getColumn(key).cards.some(c => c.id.toString() === leadId.toString())
+        );
+
+        if (sourceKey && sourceKey !== stageIdVal) {
+            const sourceColumn = getColumn(sourceKey);
+            const card = sourceColumn.cards.find(c => c.id.toString() === leadId.toString());
+            const movedCard = {
+                ...card,
+                lead_status: stageIdVal,
+                lead_stage_id: targetStage.id,
+                lead_status_display: targetStage.name,
+                is_lead_status_resolved: true
+            };
+            const targetColumn = getColumn(stageIdVal);
+            // Show the card only where it falls inside the loaded slice, so "Load more"
+            // offsets stay aligned with the server's ordering.
+            const lastLoaded = targetColumn.cards[targetColumn.cards.length - 1];
+            const fullyLoaded = targetColumn.cards.length >= targetColumn.count;
+            const showInTarget = fullyLoaded || (lastLoaded && movedCard.id > lastLoaded.id);
+
+            const updatedSource = {
+                count: Math.max(0, sourceColumn.count - 1),
+                cards: sourceColumn.cards.filter(c => c.id !== card.id),
+            };
+            const updatedTarget = {
+                count: targetColumn.count + 1,
+                cards: showInTarget ? insertByIdDesc(targetColumn.cards, movedCard) : targetColumn.cards,
+            };
+
+            setBoard(prev => {
+                const next = { stages: { ...prev.stages }, unresolved: prev.unresolved };
+                if (sourceKey === UNRESOLVED_KEY) next.unresolved = updatedSource;
+                else next.stages[sourceKey] = updatedSource;
+                next.stages[stageIdVal] = updatedTarget;
+                return next;
+            });
+        }
 
         try {
             await api.patch(`students/${leadId}/`, { lead_status: stageIdVal });
+            refreshBoardQuietly();
         } catch (error) {
             console.error("Failed to update lead status", error);
-            setLeads(originalLeads);
+            setBoard(originalBoard);
         }
     };
 
@@ -150,8 +303,8 @@ const KanbanBoard = ({
 
     const handleDeleteStage = async (stageId) => {
         // Don't delete static fallback stages
-        if (typeof stageId === 'string') return; 
-        
+        if (typeof stageId === 'string') return;
+
         try {
             await api.delete(`crm/stages/${stageId}/`);
             setStages(stages.filter(s => s.id !== stageId));
@@ -164,49 +317,35 @@ const KanbanBoard = ({
         return <div className="flex justify-center p-12 text-slate-400">Loading pipeline...</div>;
     }
 
-    // Compute stage leads using resolved backend metadata first, followed by safe fallbacks
-    const mappedLeadIds = new Set();
-    const stageLeadsMap = {};
+    // Columns, counts and cards come from GET /api/students/board/ (grouped server-side
+    // with the same stage resolver that sets lead_stage_id / lead_status_display).
+    const unresolvedColumn = board.unresolved || EMPTY_COLUMN;
+    const unresolvedLeads = unresolvedColumn.cards;
+    const unresolvedCount = unresolvedColumn.count;
 
-    stages.forEach(stage => {
-        const stageId = (stage.id != null ? stage.id : '').toString().trim();
-        const stageName = (stage.name || '').toString().trim().toLowerCase();
-
-        const matched = leads.filter(lead => {
-            // 1. Match on resolved stage ID from backend serializer
-            if (lead.lead_stage_id != null && String(lead.lead_stage_id) === stageId) {
-                return true;
-            }
-            // 2. Match on resolved stage display name from backend serializer
-            if (lead.lead_status_display && lead.lead_status_display.trim().toLowerCase() === stageName) {
-                return true;
-            }
-            // 3. Fallback: Raw status matches stage ID
-            const rawStatus = (lead.lead_status || '').toString().trim();
-            if (rawStatus && rawStatus === stageId) {
-                return true;
-            }
-            // 4. Fallback: Raw status matches stage name
-            if (rawStatus && rawStatus.toLowerCase() === stageName) {
-                return true;
-            }
-            return false;
-        });
-
-        stageLeadsMap[stage.id] = matched;
-        matched.forEach(l => mappedLeadIds.add(l.id));
-    });
-
-    const unresolvedLeads = leads.filter(l => !mappedLeadIds.has(l.id));
+    const renderLoadMore = (key, column, tone = 'slate') => (
+        column.cards.length < column.count && (
+            <button
+                type="button"
+                onClick={() => handleLoadMore(key)}
+                disabled={!!loadingMore[key]}
+                className={tone === 'amber'
+                    ? "w-full py-2 text-xs font-semibold text-amber-800 bg-amber-100/70 border border-amber-200 rounded-lg hover:bg-amber-100 disabled:opacity-50 transition-colors"
+                    : "w-full py-2 text-xs font-semibold text-slate-600 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 transition-colors"}
+            >
+                {loadingMore[key] ? 'Loading...' : `Load more (${column.count - column.cards.length} remaining)`}
+            </button>
+        )
+    );
 
     return (
         <div className="relative">
             {/* Unresolved Diagnostic Alert Banner */}
-            {unresolvedLeads.length > 0 && (
+            {unresolvedCount > 0 && (
                 <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between text-amber-800 text-xs shadow-sm">
                     <div className="flex items-center gap-2">
                         <span className="font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full border border-amber-300">
-                            {unresolvedLeads.length} Unresolved Lead{unresolvedLeads.length > 1 ? 's' : ''}
+                            {unresolvedCount} Unresolved Lead{unresolvedCount > 1 ? 's' : ''}
                         </span>
                         <span>
                             These leads have unmapped stage IDs or legacy enum values that do not match the current pipeline stages. Drag them to any valid column below to reclassify them.
@@ -231,7 +370,9 @@ const KanbanBoard = ({
             {/* Kanban Board */}
             <div className="flex gap-4 overflow-x-auto pb-4 h-[calc(100vh-250px)]">
                 {stages.map(stage => {
-                    const stageLeads = stageLeadsMap[stage.id] || [];
+                    const stageKey = String(stage.id);
+                    const stageColumn = getColumn(stageKey);
+                    const stageLeads = stageColumn.cards;
 
                     return (
                         <div 
@@ -242,7 +383,7 @@ const KanbanBoard = ({
                         >
                             <div className="p-3 border-b border-slate-200 flex justify-between items-center bg-slate-50/50 rounded-t-xl" style={{ borderTop: `4px solid ${stage.color || '#94a3b8'}`}}>
                                 <h4 className="font-bold text-sm text-slate-800">{stage.name}</h4>
-                                <span className="text-xs font-semibold text-slate-500 bg-white px-2 py-0.5 rounded-full shadow-sm">{stageLeads.length}</span>
+                                <span className="text-xs font-semibold text-slate-500 bg-white px-2 py-0.5 rounded-full shadow-sm">{stageColumn.count}</span>
                             </div>
                             
                             <div className="p-3 flex-1 overflow-y-auto space-y-3 custom-scrollbar">
@@ -301,13 +442,14 @@ const KanbanBoard = ({
                                         </div>
                                     </motion.div>
                                 ))}
+                                {renderLoadMore(stageKey, stageColumn)}
                             </div>
                         </div>
                     );
                 })}
 
                 {/* Unresolved Leads Column */}
-                {unresolvedLeads.length > 0 && (
+                {unresolvedCount > 0 && (
                     <div
                         className="flex-shrink-0 w-80 bg-amber-50/50 rounded-xl flex flex-col border border-dashed border-amber-300"
                         onDrop={(e) => {
@@ -321,7 +463,7 @@ const KanbanBoard = ({
                                 <h4 className="font-bold text-sm text-amber-900">Unresolved / Needs Action</h4>
                                 <p className="text-[10px] text-amber-700">Drag to a stage column to resolve</p>
                             </div>
-                            <span className="text-xs font-semibold text-amber-800 bg-amber-200/70 px-2 py-0.5 rounded-full shadow-sm">{unresolvedLeads.length}</span>
+                            <span className="text-xs font-semibold text-amber-800 bg-amber-200/70 px-2 py-0.5 rounded-full shadow-sm">{unresolvedCount}</span>
                         </div>
 
                         <div className="p-3 flex-1 overflow-y-auto space-y-3 custom-scrollbar">
@@ -374,6 +516,7 @@ const KanbanBoard = ({
                                     </div>
                                 </motion.div>
                             ))}
+                            {renderLoadMore(UNRESOLVED_KEY, unresolvedColumn, 'amber')}
                         </div>
                     </div>
                 )}
