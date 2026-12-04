@@ -496,17 +496,19 @@ class SalesUserListView(APIView):
     
     def get(self, request):
         from django.db.models import Q
-        from .utils import check_is_sales_manager
+        from .utils import check_is_sales_manager, is_sales_head
         users = User.objects.filter(Q(role__in=['SALES', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'SALES_LEAD', 'MANAGER', 'BDE']) | Q(assigned_leads__isnull=False), is_active=True).distinct()
-        
-        if request.user.role in ['SALES', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD']:
+        # The sales head lists every sales executive, like ADMIN: no section or team restriction
+        sales_head = is_sales_head(request.user)
+
+        if request.user.role in ['SALES', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD'] and not sales_head:
             user_section = getattr(request.user, 'sales_section', 'BOTH')
             if user_section and user_section != 'BOTH':
                 users = users.filter(Q(sales_section=user_section) | Q(sales_section='BOTH'))
             if not check_is_sales_manager(request.user):
                 users = users.filter(id=request.user.id)
 
-        if request.user.role not in ['SUPER_ADMIN', 'ADMIN'] and not request.user.is_superuser:
+        if request.user.role not in ['SUPER_ADMIN', 'ADMIN'] and not request.user.is_superuser and not sales_head:
             subordinates = request.user.get_all_subordinates() if hasattr(request.user, 'get_all_subordinates') else []
             if not subordinates and hasattr(request.user, 'hrms_profile') and hasattr(request.user.hrms_profile, 'subordinates'):
                 hrms_subs = request.user.hrms_profile.subordinates.select_related('user').all()
@@ -1724,7 +1726,12 @@ class TaskViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         from django.db.models import Q
         queryset = super().get_queryset()
-        if self.request.user.role in ['SALES', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD']:
+        from .utils import is_sales_head, MENTOR_SIDE_ROLES
+        if is_sales_head(self.request.user):
+            # The sales head sees every sales follow-up, like ADMIN (no section or team filter),
+            # but not tasks assigned to the mentor / academic side: sales and mentor data stay separate.
+            queryset = queryset.exclude(assigned_to__role__in=MENTOR_SIDE_ROLES)
+        elif self.request.user.role in ['SALES', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD']:
             from .utils import check_is_sales_manager
             if not check_is_sales_manager(self.request.user):
                 queryset = queryset.filter(Q(assigned_to=self.request.user) | Q(student__assigned_to=self.request.user))
@@ -2507,38 +2514,51 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
         if not user or not user.is_authenticated:
             return LeadTask.objects.none()
 
+        from .utils import check_is_sales_manager, is_sales_head
+        # The sales head sees every lead task, like ADMIN: no section or team restriction
+        # (also when their job title is linked to the EMPLOYEE role instead of SALES).
+        sales_head = is_sales_head(user)
+
         sales_roles = ['SALES', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD', 'SUPER_ADMIN', 'ADMIN', 'TEAM_LEAD']
-        if getattr(user, 'role', '') not in sales_roles and not user.is_superuser:
+        if getattr(user, 'role', '') not in sales_roles and not user.is_superuser and not sales_head:
             return LeadTask.objects.none()
 
-        from .utils import check_is_sales_manager
         qs = LeadTask.objects.all().select_related('assigned_to', 'created_by').prefetch_related(
             'items__lead', 'items__lead__campaign', 'items__assigned_to', 'items__lead__program_type',
             'items__lead__course', 'items__lead__assigned_to', 'items__completed_by',
             'assigned_bdes', 'assignment_history'
         )
+        # Performance: the visibility conditions below OR across items / leads / assigned_bdes. Applied to qs they
+        # joined those tables into the page query, multiplying rows per task, and .distinct() then deduplicated over
+        # every selected column of three tables (~37s in production for managers with subordinates).
+        # They are applied to `scope` instead: same .filter() calls in the same order (so the same joins and WHERE),
+        # but selecting only ids. The page query is then qs.filter(id__in=scope) with no joins and no DISTINCT.
+        scope = LeadTask.objects.all()
+        scope_narrowed = False
         if not check_is_sales_manager(user):
             # Regular BDE only sees tasks assigned to them (either as primary, in assigned_bdes, or having assigned items)
             from django.db.models import Q
-            qs = qs.filter(
+            scope = scope.filter(
                 Q(assigned_to=user) |
                 Q(assigned_bdes=user) |
                 Q(items__assigned_to=user)
-            ).distinct()
+            )
+            scope_narrowed = True
         else:
             # Sales manager can optionally filter by assigned_to or status
             user_section = getattr(user, 'sales_section', 'BOTH')
-            if user_section and user_section != 'BOTH':
+            if user_section and user_section != 'BOTH' and not sales_head:
                 from django.db.models import Q
-                qs = qs.filter(
+                scope = scope.filter(
                     Q(assigned_to__sales_section=user_section) |
                     Q(created_by__sales_section=user_section) |
                     Q(items__lead__sales_section=user_section) |
                     Q(assigned_bdes__sales_section=user_section)
-                ).distinct()
+                )
+                scope_narrowed = True
 
             # Team Lead authorized scope filtering:
-            if getattr(user, 'role', '') not in ['SUPER_ADMIN', 'ADMIN'] and not user.is_superuser:
+            if getattr(user, 'role', '') not in ['SUPER_ADMIN', 'ADMIN'] and not user.is_superuser and not sales_head:
                 subordinates = user.get_all_subordinates() if hasattr(user, 'get_all_subordinates') else []
                 if not subordinates and hasattr(user, 'hrms_profile') and hasattr(user.hrms_profile, 'subordinates'):
                     hrms_subs = user.hrms_profile.subordinates.select_related('user').all()
@@ -2547,24 +2567,28 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
                 if subordinates:
                     team_user_ids = [user.id] + [s.id for s in subordinates]
                     from django.db.models import Q
-                    qs = qs.filter(
+                    scope = scope.filter(
                         Q(assigned_to_id__in=team_user_ids) |
                         Q(created_by_id__in=team_user_ids) |
                         Q(assigned_bdes__id__in=team_user_ids) |
                         Q(items__assigned_to_id__in=team_user_ids)
-                    ).distinct()
+                    )
+                    scope_narrowed = True
 
             assigned_to = self.request.query_params.get('assigned_to')
             if assigned_to:
                 from django.db.models import Q
-                qs = qs.filter(
+                scope = scope.filter(
                     Q(assigned_to_id=assigned_to) |
                     Q(assigned_bdes__id=assigned_to) |
                     Q(items__assigned_to_id=assigned_to)
-                ).distinct()
+                )
+                scope_narrowed = True
             status_param = self.request.query_params.get('status')
             if status_param:
                 qs = qs.filter(status=status_param.upper())
+        if scope_narrowed:
+            qs = qs.filter(id__in=scope.values('id'))
         return qs
 
     @action(detail=False, methods=['post'], url_path='validate-csv')
@@ -2811,8 +2835,9 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
             return Response({'error': 'One or more assigned BDE executives do not exist.'}, status=status.HTTP_404_NOT_FOUND)
         bde_users = [bde_map[uid] for uid in unique_bde_ids]
 
-        # Team Lead authorized scope verification for assignees:
-        if getattr(user, 'role', '') not in ['SUPER_ADMIN', 'ADMIN'] and not user.is_superuser:
+        # Team Lead authorized scope verification for assignees (the sales head may assign to any executive):
+        from .utils import is_sales_head
+        if getattr(user, 'role', '') not in ['SUPER_ADMIN', 'ADMIN'] and not user.is_superuser and not is_sales_head(user):
             subordinates = user.get_all_subordinates() if hasattr(user, 'get_all_subordinates') else []
             if not subordinates and hasattr(user, 'hrms_profile') and hasattr(user.hrms_profile, 'subordinates'):
                 hrms_subs = user.hrms_profile.subordinates.select_related('user').all()
@@ -2915,8 +2940,9 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
         except User.DoesNotExist:
             return Response({'error': 'New assignee not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        # Team Lead authorized scope verification:
-        if getattr(user, 'role', '') not in ['SUPER_ADMIN', 'ADMIN'] and not user.is_superuser:
+        # Team Lead authorized scope verification (the sales head may reassign to any executive):
+        from .utils import is_sales_head
+        if getattr(user, 'role', '') not in ['SUPER_ADMIN', 'ADMIN'] and not user.is_superuser and not is_sales_head(user):
             subordinates = user.get_all_subordinates() if hasattr(user, 'get_all_subordinates') else []
             if not subordinates and hasattr(user, 'hrms_profile') and hasattr(user.hrms_profile, 'subordinates'):
                 hrms_subs = user.hrms_profile.subordinates.select_related('user').all()

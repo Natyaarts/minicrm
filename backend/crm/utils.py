@@ -288,6 +288,42 @@ def check_is_sales_manager(user) -> bool:
     return False
 
 
+# Roles on the mentor / academic side. Never treated as sales heads, whatever their job title.
+MENTOR_SIDE_ROLES = {'MENTOR', 'ACADEMIC', 'ACADEMIC_COORDINATOR', 'TEACHER', 'STUDENT'}
+
+
+def is_sales_head(user) -> bool:
+    """
+    True for the sales head ("Head - Sales"): sees every sales task and every sales executive,
+    with no team (reporting line) or sales_section restriction.
+
+    - role 'SALES_HEAD' (not storable today; kept for when it is added), or
+    - HRMS job title containing 'head' (case-insensitive) AND on the sales side:
+      role SALES, or an HRMS department whose name contains 'sales' (covers a mislinked EMPLOYEE role).
+
+    ADMIN / SUPER_ADMIN / superusers return False: they already see everything and their behaviour must not change.
+    Mentor / academic roles return False, so a mentor head is never a sales head.
+    """
+    if not user or not getattr(user, 'is_authenticated', False):
+        return False
+    role = getattr(user, 'role', '') or ''
+    if role == 'SALES_HEAD':
+        return True
+    if getattr(user, 'is_superuser', False) or role in ('SUPER_ADMIN', 'ADMIN') or role in MENTOR_SIDE_ROLES:
+        return False
+    try:
+        profile = user.hrms_profile
+    except Exception:  # RelatedObjectDoesNotExist: no HRMS profile
+        return False
+    designation = profile.designation
+    if not designation or 'head' not in (designation.name or '').lower():
+        return False
+    if role == 'SALES':
+        return True
+    department = profile.department or designation.department
+    return bool(department and 'sales' in (department.name or '').lower())
+
+
 
 
 def get_canonical_new_lead_stage():

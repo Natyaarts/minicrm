@@ -9,6 +9,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import client from '../src/api/client';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+const MENTOR_SIDE_ROLES = ['MENTOR', 'ACADEMIC', 'ACADEMIC_COORDINATOR', 'TEACHER', 'STUDENT'];
+
 export default function AllTasksScreen() {
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
@@ -18,28 +20,47 @@ export default function AllTasksScreen() {
   const [loading, setLoading] = useState(true);
   const [tasks, setTasks] = useState<any[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  // The API pages results (20 per page); next page to request on "Load more", null when done
+  const [nextPage, setNextPage] = useState<number | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  // Managers on the sales side can switch to their team's follow-ups. Everyone else always sees only their own.
+  const [canViewTeam, setCanViewTeam] = useState(false);
+  const [scope, setScope] = useState<'MINE' | 'TEAM'>('MINE');
 
   useEffect(() => {
-    fetchTasks();
+    (async () => {
+      try {
+        const cached = JSON.parse((await AsyncStorage.getItem('userInfo')) || 'null');
+        setCanViewTeam(Boolean(cached?.is_manager) && !MENTOR_SIDE_ROLES.includes(cached?.role));
+      } catch {
+        setCanViewTeam(false);
+      }
+    })();
   }, []);
 
-  const fetchTasks = async () => {
+  useEffect(() => {
+    fetchTasks(1);
+  }, [scope]);
+
+  const fetchTasks = async (page: number = 1) => {
     try {
-      setLoading(true);
-      const res = await client.get('/crm/tasks/', {
-        params: {
-          status: 'PENDING',
-          assigned_to_me: 'true',
-          ordering: 'due_date',
-        }
-      });
+      if (page > 1) setLoadingMore(true); else setLoading(true);
+      const params: any = {
+        status: 'PENDING',
+        ordering: 'due_date',
+        page,
+      };
+      if (scope === 'MINE') params.assigned_to_me = 'true';
+      const res = await client.get('/crm/tasks/', { params });
       const data = res.data?.results || res.data || [];
-      setTasks(data);
+      setTasks(prev => (page > 1 ? [...prev, ...data] : data));
+      setNextPage(res.data?.next ? page + 1 : null);
     } catch (e) {
       console.log('Failed to fetch all tasks:', e);
       Alert.alert('Error', 'Failed to load follow-ups.');
     } finally {
       setLoading(false);
+      setLoadingMore(false);
       setRefreshing(false);
     }
   };
@@ -86,6 +107,12 @@ export default function AllTasksScreen() {
               <Text style={styles.leadText}>{item.student_name}</Text>
             </View>
           ) : null}
+          {scope === 'TEAM' && item.assigned_to_name ? (
+            <View style={styles.assigneeBadge}>
+              <FontAwesome5 name="user-tie" size={10} color="#4B5563" />
+              <Text style={styles.assigneeText}>{item.assigned_to_name}</Text>
+            </View>
+          ) : null}
         </View>
       </View>
       
@@ -111,6 +138,22 @@ export default function AllTasksScreen() {
         <View style={{ width: 32 }} />
       </View>
 
+      {canViewTeam ? (
+        <View style={[styles.scopeToggle, isDark && styles.darkCard]}>
+          {(['MINE', 'TEAM'] as const).map((s) => (
+            <TouchableOpacity
+              key={s}
+              style={[styles.scopeOption, scope === s && styles.scopeOptionActive]}
+              onPress={() => { if (scope !== s) { setTasks([]); setScope(s); } }}
+            >
+              <Text style={[styles.scopeText, scope === s && styles.scopeTextActive]}>
+                {s === 'MINE' ? 'My tasks' : 'Team tasks'}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      ) : null}
+
       {loading && tasks.length === 0 ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color="#FFB800" />
@@ -124,8 +167,21 @@ export default function AllTasksScreen() {
           refreshing={refreshing}
           onRefresh={() => {
             setRefreshing(true);
-            fetchTasks();
+            fetchTasks(1);
           }}
+          ListFooterComponent={
+            nextPage ? (
+              <TouchableOpacity
+                onPress={() => fetchTasks(nextPage)}
+                disabled={loadingMore}
+                style={styles.loadMoreButton}
+              >
+                {loadingMore
+                  ? <ActivityIndicator size="small" color="#FFB800" />
+                  : <Text style={styles.loadMoreText}>Load more</Text>}
+              </TouchableOpacity>
+            ) : null
+          }
           ListEmptyComponent={
             <View style={styles.emptyContainer}>
               <FontAwesome5 name="check-double" size={48} color="#10B981" style={{ marginBottom: 16 }} />
@@ -244,6 +300,56 @@ const styles = StyleSheet.create({
   checkButton: {
     padding: 8,
     marginLeft: 12,
+  },
+  assigneeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F3F4F6',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  assigneeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#4B5563',
+    marginLeft: 4,
+  },
+  scopeToggle: {
+    flexDirection: 'row',
+    marginHorizontal: 16,
+    marginTop: 12,
+    padding: 4,
+    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+  },
+  scopeOption: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  scopeOptionActive: {
+    backgroundColor: '#FFB800',
+  },
+  scopeText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#6B7280',
+  },
+  scopeTextActive: {
+    color: '#111827',
+  },
+  loadMoreButton: {
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  loadMoreText: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#D97706',
   },
   emptyContainer: {
     alignItems: 'center',

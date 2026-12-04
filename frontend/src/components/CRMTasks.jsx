@@ -9,20 +9,27 @@ const CRMTasks = () => {
     const [students, setStudents] = useState([]);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [newTask, setNewTask] = useState({ title: '', due_date: '', task_type: 'CALL', status: 'PENDING', assigned_to: '', student: '' });
+    // The API pages results (20 per page); nextPage is the page to request on "Load more", null when done
+    const [nextPage, setNextPage] = useState(null);
+    const [loadingMore, setLoadingMore] = useState(false);
 
     useEffect(() => {
         fetchTasks();
         fetchUsersAndStudents();
     }, []);
 
-    const fetchTasks = async () => {
+    const fetchTasks = async (page = 1) => {
+        if (page > 1) setLoadingMore(true);
         try {
-            const res = await api.get('/crm/tasks/');
-            setTasks(res.data.results || res.data);
-            setLoading(false);
+            const res = await api.get('/crm/tasks/', { params: { page } });
+            const rows = res.data.results || res.data;
+            setTasks(prev => (page > 1 ? [...prev, ...rows] : rows));
+            setNextPage(res.data?.next ? page + 1 : null);
         } catch (error) {
             console.error('Error fetching tasks:', error);
+        } finally {
             setLoading(false);
+            setLoadingMore(false);
         }
     };
 
@@ -118,6 +125,17 @@ const CRMTasks = () => {
                         ))
                     )}
                 </div>
+                {!loading && nextPage && (
+                    <div className="border-t border-slate-100 p-3 text-center">
+                        <button
+                            onClick={() => fetchTasks(nextPage)}
+                            disabled={loadingMore}
+                            className="px-4 py-2 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors disabled:opacity-50"
+                        >
+                            {loadingMore ? 'Loading...' : 'Load more'}
+                        </button>
+                    </div>
+                )}
             </div>
 
             {isModalOpen && (

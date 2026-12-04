@@ -78,19 +78,24 @@ export default function SalesScreen() {
   // ── Lead Tasks States ─────────────────────────────────────────────────────
   const [leadTasks, setLeadTasks] = useState<any[]>([]);
   const [loadingLeadTasks, setLoadingLeadTasks] = useState(false);
+  // The API pages results (20 per page); next page to request on "Load more", null when done
+  const [leadTasksNextPage, setLeadTasksNextPage] = useState<number | null>(null);
+  const [loadingMoreLeadTasks, setLoadingMoreLeadTasks] = useState(false);
 
-  const fetchLeadTasks = async () => {
+  const fetchLeadTasks = async (page: number = 1) => {
     try {
-      setLoadingLeadTasks(true);
-      const taskParams: any = {};
+      if (page > 1) setLoadingMoreLeadTasks(true); else setLoadingLeadTasks(true);
+      const taskParams: any = { page };
       if (selectedBde) taskParams.assigned_to = selectedBde;
       const res = await client.get('/crm/lead-tasks/', { params: taskParams });
       const data = res.data?.results || res.data || [];
-      setLeadTasks(data);
+      setLeadTasks(prev => (page > 1 ? [...prev, ...data] : data));
+      setLeadTasksNextPage(res.data?.next ? page + 1 : null);
     } catch (e) {
       console.error('Failed to fetch BDE lead tasks:', e);
     } finally {
       setLoadingLeadTasks(false);
+      setLoadingMoreLeadTasks(false);
     }
   };
 
@@ -1095,6 +1100,19 @@ export default function SalesScreen() {
               await fetchLeadTasks();
               setRefreshing(false);
             }}
+            ListFooterComponent={
+              leadTasksNextPage ? (
+                <TouchableOpacity
+                  onPress={() => fetchLeadTasks(leadTasksNextPage)}
+                  disabled={loadingMoreLeadTasks}
+                  style={{ paddingVertical: 14, alignItems: 'center' }}
+                >
+                  {loadingMoreLeadTasks
+                    ? <ActivityIndicator size="small" color="#3B82F6" />
+                    : <Text style={{ color: '#3B82F6', fontSize: 13, fontWeight: '700' }}>Load more tasks</Text>}
+                </TouchableOpacity>
+              ) : null
+            }
             ListEmptyComponent={
               <View style={styles.center}>
                 <FontAwesome5 name="check-circle" size={36} color="#CBD5E1" />

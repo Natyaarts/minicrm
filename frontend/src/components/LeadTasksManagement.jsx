@@ -81,17 +81,23 @@ export default function LeadTasksManagement({ onLeadClick }) {
         fetchSalesUsers();
     }, []);
 
-    const fetchTasks = async () => {
-        setLoading(true);
+    // The API pages results (20 per page); nextPage is the page to request on "Load more", null when done
+    const [nextPage, setNextPage] = useState(null);
+    const [loadingMore, setLoadingMore] = useState(false);
+
+    const fetchTasks = async (page = 1) => {
+        if (page > 1) setLoadingMore(true); else setLoading(true);
         try {
-            const res = await api.get('/crm/lead-tasks/');
+            const res = await api.get('/crm/lead-tasks/', { params: { page } });
             const data = res.data?.results || res.data || [];
-            setTasks(data);
+            setTasks(prev => (page > 1 ? [...prev, ...data] : data));
+            setNextPage(res.data?.next ? page + 1 : null);
         } catch (err) {
             console.error('Error fetching lead tasks:', err);
             showToast('Failed to load tasks', 'error');
         } finally {
             setLoading(false);
+            setLoadingMore(false);
         }
     };
 
@@ -466,7 +472,7 @@ export default function LeadTasksManagement({ onLeadClick }) {
                 </div>
                 <div className="flex items-center gap-2.5">
                     <button
-                        onClick={fetchTasks}
+                        onClick={() => fetchTasks()}
                         disabled={loading}
                         className="flex items-center gap-2 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition-colors disabled:opacity-50"
                     >
@@ -665,6 +671,17 @@ export default function LeadTasksManagement({ onLeadClick }) {
                                 })}
                             </tbody>
                         </table>
+                    </div>
+                )}
+                {!loading && nextPage && (
+                    <div className="border-t border-slate-100 p-3 text-center">
+                        <button
+                            onClick={() => fetchTasks(nextPage)}
+                            disabled={loadingMore}
+                            className="px-4 py-2 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors disabled:opacity-50"
+                        >
+                            {loadingMore ? 'Loading...' : 'Load more tasks'}
+                        </button>
                     </div>
                 )}
             </div>
