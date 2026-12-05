@@ -87,3 +87,18 @@ def visible_leads(user):
         if subordinates:
             qs = qs.filter(assigned_to_id__in=[user.id] + [s.id for s in subordinates])
     return qs
+
+
+def callable_leads(user):
+    """
+    Leads this user may click-to-call: visible_leads plus, for sales users, the leads in lead-task items assigned
+    to them (re-marketing tasks hand out leads that are unassigned, duplicates or owned by another BDE). Only for
+    click-to-call: recordings and other access keep using visible_leads. The caller ID is unaffected (caller_id_for).
+    """
+    from core.models import Student
+
+    qs = visible_leads(user)
+    if not is_sales_role(user):
+        return qs
+    task_lead_ids = Student.objects.filter(is_active=True, lead_task_items__assigned_to=user).values('pk')
+    return Student.objects.filter(Q(pk__in=qs.values('pk')) | Q(pk__in=task_lead_ids))

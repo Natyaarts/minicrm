@@ -185,6 +185,8 @@ class LeadTaskItemSerializer(serializers.ModelSerializer):
     program_name = serializers.SerializerMethodField()
     course_name = serializers.SerializerMethodField()
     owner_name = serializers.SerializerMethodField()
+    # The lead owner's user id (null when unassigned); the apps use it to grey out Smartflo for helpers
+    owner_id = serializers.IntegerField(source='lead.assigned_to_id', read_only=True, allow_null=True)
     assigned_to_name = serializers.SerializerMethodField()
     completed_by_name = serializers.SerializerMethodField()
     last_interaction = serializers.SerializerMethodField()
@@ -195,7 +197,7 @@ class LeadTaskItemSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'task', 'lead', 'lead_name', 'crm_student_id', 'mobile', 'email',
             'lead_status', 'lead_stage_id', 'lead_status_display',
-            'campaign', 'campaign_name', 'program_name', 'course_name', 'owner_name',
+            'campaign', 'campaign_name', 'program_name', 'course_name', 'owner_name', 'owner_id',
             'assigned_to', 'assigned_to_name',
             'is_completed', 'completed_at', 'completed_by', 'completed_by_name',
             'notes', 'created_at', 'updated_at', 'last_interaction', 'recent_interactions'

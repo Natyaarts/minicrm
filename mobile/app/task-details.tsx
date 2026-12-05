@@ -17,6 +17,7 @@ import { FontAwesome5 } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import client from '../src/api/client';
+import SmartfloCallButton, { useSmartfloConfig } from '../src/components/SmartfloCallButton';
 
 interface LeadTaskItem {
   id: number;
@@ -34,6 +35,7 @@ interface LeadTaskItem {
   program_name: string | null;
   course_name: string | null;
   owner_name: string;
+  owner_id?: number | null;
   assigned_to_name?: string;
   is_completed: boolean;
   completed_at: string | null;
@@ -70,6 +72,8 @@ export default function TaskDetailsScreen() {
   const insets = useSafeAreaInsets();
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
+  // Smartflo config read once for the whole task (each lead card's button reuses it)
+  const smartfloConfig = useSmartfloConfig();
 
   const [task, setTask] = useState<TaskData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -300,6 +304,16 @@ export default function TaskDetailsScreen() {
             <Text style={styles.callButtonText}>Call</Text>
           </TouchableOpacity>
 
+          {/* Smartflo call: only shown when Smartflo is enabled for this user */}
+          {item.mobile ? (
+            <SmartfloCallButton
+              leadId={item.lead}
+              assignedTo={item.owner_id ?? null}
+              config={smartfloConfig}
+              variant="pill"
+            />
+          ) : null}
+
           <TouchableOpacity
             style={styles.noteButton}
             onPress={() => {
@@ -308,7 +322,7 @@ export default function TaskDetailsScreen() {
             }}
           >
             <FontAwesome5 name="sticky-note" size={13} color="#475569" />
-            <Text style={styles.noteButtonText}>Task Note</Text>
+            <Text style={styles.noteButtonText}>Note</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -316,7 +330,7 @@ export default function TaskDetailsScreen() {
             onPress={() => handleOpenLeadDetails(item.lead, item.campaign_name)}
           >
             <FontAwesome5 name="user-edit" size={13} color="#3B82F6" />
-            <Text style={styles.detailsButtonText}>CRM Details</Text>
+            <Text style={styles.detailsButtonText}>Details</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -727,8 +741,10 @@ const styles = StyleSheet.create({
   },
   actionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 8,
+    columnGap: 8,
+    rowGap: 8,
     marginTop: 12,
     paddingTop: 10,
     borderTopWidth: 1,

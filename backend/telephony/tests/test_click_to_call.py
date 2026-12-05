@@ -174,3 +174,90 @@ class FeatureFlagOffTests(TelephonyTestCase):
         resp = self.client.get('/api/telephony/config/')
         self.assertEqual(resp.data['enabled'], False)
         self.assertEqual(resp.data['smartflo_numbers'], [])
+
+
+class TaskLeadClickToCallTests(TelephonyTestCase):
+    """Leads handed out in a lead task (unassigned, duplicates, other BDEs' leads) can be called by the task's BDE,
+    always with the BDE's own Smartflo number. Nothing else is widened."""
+
+    def setUp(self):
+        super().setUp()
+        from crm.models import LeadTask
+        self.task = LeadTask.objects.create(title='Re-Marketing Leads', assigned_to=self.sales)
+
+    def add_to_task(self, lead, assignee=None):
+        from crm.models import LeadTaskItem
+        return LeadTaskItem.objects.create(task=self.task, lead=lead, assigned_to=assignee or self.sales)
+
+    def call(self, lead):
+        return self.start_click_to_call(user=self.sales, lead=lead)
+
+    def assert_called_with_own_did(self, resp, req, lead):
+        self.assertEqual(resp.status_code, 202, resp.data)
+        self.assertEqual(req.call_args.kwargs['json']['caller_id'], '918041110001')
+        call = SmartfloCall.objects.get(pk=resp.data['call_id'])
+        self.assertEqual((call.agent, call.lead, call.did_number), (self.sales, lead, '+918041110001'))
+
+    def test_bde_can_call_unassigned_task_lead(self):
+        lead = self.make_lead('Unowned', '+919811100010', assigned_to=None)
+        self.add_to_task(lead)
+        resp, req = self.call(lead)
+        self.assert_called_with_own_did(resp, req, lead)
+
+    def test_bde_can_call_task_lead_owned_by_another_bde(self):
+        TelephonyAgent.objects.create(user=self.sales2, agent_number='+919900000002', did_number=OTHER_DID,
+                                      is_enabled=True)
+        lead = self.make_lead('Theirs', '+919811100011', assigned_to=self.sales2)
+        self.add_to_task(lead)
+        resp, req = self.call(lead)
+        self.assert_called_with_own_did(resp, req, lead)  # never the owner's number for a salesperson
+
+    def test_bde_can_call_duplicate_task_lead_logged_on_that_record(self):
+        original = self.make_lead('Original', '+919811100012', assigned_to=self.sales2)
+        duplicate = self.make_lead('Original', '+919811100012', assigned_to=None, lead_status='DUPLICATE',
+                                   duplicate_of=original)
+        self.add_to_task(duplicate)
+        resp, req = self.call(duplicate)
+        self.assert_called_with_own_did(resp, req, duplicate)
+
+    def test_bde_cannot_call_non_task_lead_they_do_not_own(self):
+        lead = self.make_lead('Random', '+919811100013', assigned_to=self.sales2)
+        resp, req = self.call(lead)
+        self.assertEqual(resp.status_code, 404)
+        req.assert_not_called()
+
+    def test_task_item_assigned_to_another_bde_is_not_callable(self):
+        lead = self.make_lead('Unowned', '+919811100014', assigned_to=None)
+        self.add_to_task(lead, assignee=self.sales2)
+        resp, req = self.call(lead)
+        self.assertEqual(resp.status_code, 404)
+        req.assert_not_called()
+
+    def test_inactive_task_lead_is_not_callable(self):
+        lead = self.make_lead('Gone', '+919811100015', assigned_to=None, is_active=False)
+        self.add_to_task(lead)
+        resp, req = self.call(lead)
+        self.assertEqual(resp.status_code, 404)
+        req.assert_not_called()
+
+    def test_mentor_with_task_item_still_forbidden(self):
+        lead = self.make_lead('Unowned', '+919811100016', assigned_to=None)
+        self.add_to_task(lead, assignee=self.mentor)
+        TelephonyAgent.objects.filter(user=self.mentor).delete()
+        resp, req = self.start_click_to_call(user=self.mentor, lead=lead)
+        self.assertEqual(resp.status_code, 403)
+        req.assert_not_called()
+
+    def test_task_lead_does_not_widen_recording_access(self):
+        from telephony.access import callable_leads, visible_leads
+        lead = self.make_lead('Unowned', '+919811100017', assigned_to=None)
+        self.add_to_task(lead)
+        self.assertTrue(callable_leads(self.sales).filter(pk=lead.pk).exists())
+        self.assertFalse(visible_leads(self.sales).filter(pk=lead.pk).exists())
+
+    def test_task_item_serializer_exposes_lead_owner_id(self):
+        from crm.serializers import LeadTaskItemSerializer
+        owned = self.add_to_task(self.make_lead('Owned', '+919811100018', assigned_to=self.sales2))
+        unowned = self.add_to_task(self.make_lead('Unowned', '+919811100019', assigned_to=None))
+        self.assertEqual(LeadTaskItemSerializer(owned).data['owner_id'], self.sales2.pk)
+        self.assertIsNone(LeadTaskItemSerializer(unowned).data['owner_id'])

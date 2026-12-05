@@ -11,7 +11,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import client, recordings
-from .access import caller_id_for, enabled_agent_for, feature_enabled, owner_caller_id_user_ids, visible_leads
+from .access import (callable_leads, caller_id_for, enabled_agent_for, feature_enabled, owner_caller_id_user_ids,
+                     visible_leads)
 from .authentication import check_webhook_request, client_ip
 from .models import SmartfloCall, SmartfloEvent, TelephonyAgent, is_super_admin
 from .phone import format_for_smartflo, to_e164
@@ -60,7 +61,8 @@ class ClickToCallView(APIView):
             lead_id = int(lead_id)
         except (TypeError, ValueError):
             return Response({'error': 'lead_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
-        lead = visible_leads(request.user).filter(pk=lead_id).first()
+        # Own/team leads plus leads in the caller's task items (unassigned, duplicates, other BDEs' leads)
+        lead = callable_leads(request.user).filter(pk=lead_id).first()
         if lead is None:
             return Response({'error': 'Lead not found.'}, status=status.HTTP_404_NOT_FOUND)
         destination = to_e164(lead.mobile)

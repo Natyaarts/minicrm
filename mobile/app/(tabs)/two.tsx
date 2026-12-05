@@ -10,6 +10,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { getStudents } from '../../src/api/sales';
 import { Audio } from 'expo-av';
 import client from '../../src/api/client';
+import SmartfloCallButton, { useSmartfloConfig } from '../../src/components/SmartfloCallButton';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const formatLeadDateTime = (value?: string | null): string => {
@@ -28,6 +29,8 @@ const formatLeadDateTime = (value?: string | null): string => {
 
 export default function SalesScreen() {
   const params = useLocalSearchParams<{ mode?: string }>();
+  // Smartflo config read once for the whole list (each row's button reuses it)
+  const smartfloConfig = useSmartfloConfig();
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
   const insets = useSafeAreaInsets();
@@ -758,23 +761,33 @@ export default function SalesScreen() {
           ) : null}
         </View>
 
-        {/* Call button */}
-        <TouchableOpacity
-          style={[styles.callBtn, { backgroundColor: isDark ? '#1E3A5F' : '#EFF6FF' }]}
-          onPress={() => {
-            if (phone) {
-              router.push({ pathname: '/dialpad', params: { leadId: item.id, phone } } as any);
-            } else {
-              Alert.alert('No Phone', 'This lead has no phone number.');
-            }
-          }}
-          hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-        >
-          <FontAwesome5 name="phone-alt" size={14} color="#3B82F6" />
-        </TouchableOpacity>
+        {/* Call buttons: Smartflo (only when enabled for this user) + the existing SIM call */}
+        <View style={styles.callBtns}>
+          {phone ? (
+            <SmartfloCallButton
+              leadId={item.id}
+              assignedTo={item.assigned_to ?? null}
+              config={smartfloConfig}
+              variant="round"
+            />
+          ) : null}
+          <TouchableOpacity
+            style={[styles.callBtn, { backgroundColor: isDark ? '#1E3A5F' : '#EFF6FF' }]}
+            onPress={() => {
+              if (phone) {
+                router.push({ pathname: '/dialpad', params: { leadId: item.id, phone } } as any);
+              } else {
+                Alert.alert('No Phone', 'This lead has no phone number.');
+              }
+            }}
+            hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+          >
+            <FontAwesome5 name="phone-alt" size={14} color="#3B82F6" />
+          </TouchableOpacity>
+        </View>
       </TouchableOpacity>
     );
-  }, [isDark, pipelineStages, canFilterByBde]);
+  }, [isDark, pipelineStages, canFilterByBde, smartfloConfig]);
 
   const renderLeadTaskCard = useCallback(({ item }: { item: any }) => {
     const isCompleted = item.status === 'COMPLETED';
@@ -1493,7 +1506,8 @@ const styles = StyleSheet.create({
     fontSize: 14, fontWeight: '600', color: '#1E293B',
   },
 
-  // Call button
+  // Call buttons
+  callBtns: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
   callBtn: {
     width: 36, height: 36, borderRadius: 12,
     alignItems: 'center', justifyContent: 'center', flexShrink: 0,
