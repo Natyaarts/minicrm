@@ -398,6 +398,9 @@ SMARTFLO_WEBHOOK_SECRET_HEADER = os.environ.get('SMARTFLO_WEBHOOK_SECRET_HEADER'
 SMARTFLO_ALLOWED_IPS = os.environ.get('SMARTFLO_ALLOWED_IPS', '')  # comma separated; empty = no IP check
 SMARTFLO_TIMEZONE = os.environ.get('SMARTFLO_TIMEZONE', 'Asia/Kolkata')  # for timestamps without a zone
 SMARTFLO_REQUEST_TIMEOUT = os.environ.get('SMARTFLO_REQUEST_TIMEOUT', '15')
+# Click-to-call busy check: an ANSWERED call (no hangup yet) blocks a new call only while it was updated
+# within this many minutes; after that it is treated as ended (its hangup webhook was lost)
+SMARTFLO_ACTIVE_ANSWERED_MINUTES = os.environ.get('SMARTFLO_ACTIVE_ANSWERED_MINUTES', '45')
 # Caller ID when a SUPER_ADMIN uses click-to-call: 'owner' = the lead owner's Smartflo number (the number
 # the lead knows), falling back to the superadmin's own number; 'own' = always the superadmin's own number
 SMARTFLO_ADMIN_CALLER_ID_MODE = os.environ.get('SMARTFLO_ADMIN_CALLER_ID_MODE', 'owner')

@@ -121,6 +121,29 @@ class OutboundWebhookTests(TelephonyTestCase):
         self.assertEqual(li.call_duration, 0)
         self.assertEqual(li.author, self.sales)
 
+    def test_bare_hangup_completes_answered_call(self):
+        self.answered()
+        self.call.refresh_from_db()
+        self.assertEqual(self.call.status, SmartfloCall.ANSWERED)
+        # Hangup without billsec, call_status or end_stamp: the call is over, so it must not stay ANSWERED
+        self.webhook({'event': 'hangup', 'ref_id': 'REF-100', 'call_id': 'CALL-100', 'direction': 'click_to_call'})
+        self.call.refresh_from_db()
+        self.assertEqual(self.call.status, SmartfloCall.COMPLETED)
+        li = smartflo_li().get()
+        self.assertEqual(li.call_status, 'CONNECTED')  # COMPLETED is still counted as connected
+        self.assertEqual(li.call_duration, 0)          # no billsec reported: duration stays 0
+        # The salesperson can call again straight away
+        self.assertEqual(self.start_click_to_call(ref_id='REF-101')[0].status_code, 202)
+
+    def test_hangup_with_zero_billsec_on_initiated_call_is_missed(self):
+        self.webhook({'event': 'hangup', 'ref_id': 'REF-100', 'call_id': 'CALL-100', 'direction': 'click_to_call',
+                      'billsec': 0})
+        self.call.refresh_from_db()
+        self.assertEqual(self.call.status, SmartfloCall.CUSTOMER_MISSED)
+        self.assertFalse(self.call.status_explicit)  # an explicit agent_missed event may still correct it
+        self.assertEqual(smartflo_li().get().call_status, 'MISSED')
+        self.assertEqual(self.start_click_to_call(ref_id='REF-101')[0].status_code, 202)
+
     def test_match_by_custom_identifier_when_ref_id_missing(self):
         self.webhook({'event': 'customer_answered', 'call_id': 'CALL-100', 'direction': 'click_to_call',
                       'custom_identifier': '{"crm_call_id": "%d"}' % self.call.pk})

@@ -32,6 +32,12 @@ class StudentAdmin(admin.ModelAdmin):
     search_fields = ('first_name', 'last_name', 'crm_student_id', 'email', 'mobile')
     raw_id_fields = ('user',)
 
+    def save_model(self, request, obj, form, change):
+        # Owner changes made in the admin (form or list_editable) are logged with source 'admin'
+        obj._ownership_source = 'admin'
+        obj._ownership_changed_by = request.user
+        super().save_model(request, obj, form, change)
+
 @admin.register(Transaction)
 class TransactionAdmin(admin.ModelAdmin):
     list_display = ('transaction_id', 'student', 'amount', 'date')

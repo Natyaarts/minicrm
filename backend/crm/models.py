@@ -251,6 +251,8 @@ class Task(models.Model):
         ordering = ['due_date']
         indexes = [
             models.Index(fields=['status', 'reminder_sent_at', 'due_date'], name='crm_task_reminder_idx'),
+            # Working access lookups (crm.utils.working_access_lead_ids): PENDING tasks of one assignee
+            models.Index(fields=['assigned_to', 'status'], name='crm_task_assignee_status_idx'),
         ]
 
     def __str__(self):
@@ -355,6 +357,10 @@ class LeadTaskItem(models.Model):
     class Meta:
         ordering = ['created_at']
         unique_together = ('task', 'lead')
+        indexes = [
+            # Working access lookups (crm.utils.working_access_lead_ids): open items of one worker
+            models.Index(fields=['assigned_to', 'is_completed'], name='crm_ltitem_worker_open_idx'),
+        ]
 
     def __str__(self):
         return f"Task {self.task_id} - Lead {self.lead_id} ({'Done' if self.is_completed else 'Pending'})"
@@ -374,6 +380,38 @@ class LeadTaskAssignmentHistory(models.Model):
 
     def __str__(self):
         return f"Task {self.task_id} assigned to {self.new_assignee} at {self.reassigned_at}"
+
+
+class LeadOwnershipLog(models.Model):
+    """One row per change of Student.assigned_to (the lead owner), whatever the code path."""
+    SOURCE_TASK_TRANSFER = 'task_transfer'
+    SOURCE_BULK_ASSIGN = 'bulk_assign'
+    SOURCE_EDIT_FORM = 'edit_form'
+    SOURCE_ADMIN = 'admin'
+    SOURCE_OTHER = 'other'
+    SOURCE_CHOICES = (
+        (SOURCE_TASK_TRANSFER, 'Task ownership transfer'),
+        (SOURCE_BULK_ASSIGN, 'Bulk assign'),
+        (SOURCE_EDIT_FORM, 'Lead edit form'),
+        (SOURCE_ADMIN, 'Django admin'),
+        (SOURCE_OTHER, 'Other'),
+    )
+
+    lead = models.ForeignKey(Student, on_delete=models.CASCADE, related_name='ownership_logs')
+    old_owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    new_owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    changed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SOURCE_OTHER, db_index=True)
+    # The bulk task (LeadTask) or the single follow-up task (Task) that caused a task_transfer
+    task = models.ForeignKey(LeadTask, on_delete=models.SET_NULL, null=True, blank=True, related_name='ownership_logs')
+    crm_task = models.ForeignKey(Task, on_delete=models.SET_NULL, null=True, blank=True, related_name='ownership_logs')
+    timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-timestamp', '-id']
+
+    def __str__(self):
+        return f"Lead {self.lead_id}: {self.old_owner_id} -> {self.new_owner_id} ({self.source})"
 
 
 

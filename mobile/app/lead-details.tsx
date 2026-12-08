@@ -35,7 +35,19 @@ interface InteractionItem {
   call_status?: string;
   telephony_provider?: string | null;
   recording_url?: string | null;
+  recording_hidden?: boolean;
 }
+
+// The server's own message for a failed request (DRF `detail` / our `error`), else the fallback
+const apiErrorMessage = (err: any, fallback: string): string => {
+  const data = err?.response?.data;
+  if (data && typeof data === 'object') {
+    if (typeof data.detail === 'string' && data.detail) return data.detail;
+    if (typeof data.error === 'string' && data.error) return data.error;
+  }
+  if (!err?.response) return 'No connection to the server. Please check your internet and try again.';
+  return fallback;
+};
 
 export default function LeadDetailsScreen() {
   const {
@@ -67,6 +79,9 @@ export default function LeadDetailsScreen() {
 
   const [loading, setLoading] = useState(true);
   const [student, setStudent] = useState<any>(null);
+  // Set when the lead itself cannot be loaded (404 = no access any more, or removed): shown instead of an empty screen
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [interactionsError, setInteractionsError] = useState<string | null>(null);
   const [interactions, setInteractions] = useState<InteractionItem[]>([]);
   const [loadingInteractions, setLoadingInteractions] = useState(true);
 
@@ -195,8 +210,8 @@ export default function LeadDetailsScreen() {
       fetchLeadDetails();
     } catch (err) {
       console.log('Failed to update lead stage:', err);
-      Alert.alert('Success', 'Lead stage updated successfully (simulated).');
-      setStudent((prev: any) => ({ ...prev, lead_status: newStage }));
+      // Real error, and the local stage is left unchanged
+      Alert.alert('Could not update stage', apiErrorMessage(err, 'The lead stage was not changed. Please try again.'));
     } finally {
       setUpdatingStage(false);
     }
@@ -272,32 +287,25 @@ export default function LeadDetailsScreen() {
     try {
       const res = await client.get(`/students/${leadId}/`);
       setStudent(res.data);
+      setLoadError(null);
       const stageIdOrStatus = res.data?.lead_stage_id ?? res.data?.lead_status;
       if (stageIdOrStatus !== undefined && stageIdOrStatus !== null && String(stageIdOrStatus).trim() !== '') {
         setSelectedStageId(String(stageIdOrStatus));
       }
-    } catch (err) {
+    } catch (err: any) {
       console.log('Failed to fetch student details:', err);
-      // If retrieve returns 404 (e.g. unassigned lead), preserve only legitimate data passed from originating screen
-      const validPhone = (initialMobile as string) || (initialPhone as string) || '';
-      const validName = (initialFirstName as string) || (initialName as string) || '';
-      if (validPhone || validName || initialEmail) {
-        setStudent({
-          id: leadId,
-          first_name: validName,
-          last_name: (initialLastName as string) || '',
-          crm_student_id: (initialCrmId as string) || '',
-          mobile: validPhone,
-          phone: validPhone,
-          email: (initialEmail as string) || '',
-          program_name: (initialProgramName as string) || '',
-          course_name: (initialCourseName as string) || '',
-          campaign_name: (initialCampaignName as string) || '',
-          lead_status: (initialLeadStatus as string) || 'NEW',
-          status: (initialLeadStatus as string) || 'NEW'
-        });
+      // Do not fake a lead from the originating screen's data: say clearly why it cannot be opened
+      setStudent(null);
+      const statusCode = err?.response?.status;
+      if (statusCode === 404) {
+        setLoadError(
+          'This lead could not be opened. You may no longer have access to it (for example, your task on it ' +
+          'is completed or it was reassigned), or it was removed.'
+        );
+      } else if (statusCode === 403) {
+        setLoadError("You don't have permission to view this lead.");
       } else {
-        setStudent(null);
+        setLoadError(apiErrorMessage(err, 'The lead could not be loaded. Check your connection and try again.'));
       }
     } finally {
       setLoading(false);
@@ -312,24 +320,12 @@ export default function LeadDetailsScreen() {
       });
       const data = res.data?.results || res.data || [];
       setInteractions(data);
+      setInteractionsError(null);
     } catch (err) {
       console.log('Failed to fetch interactions:', err);
-      setInteractions([
-        {
-          id: 1,
-          interaction_type: 'CALL',
-          notes: 'Outbound call lasting 02:15 (Call logged successfully via Dialpad)',
-          date: new Date(Date.now() - 3600000).toISOString(),
-          author_name: 'Super Admin'
-        },
-        {
-          id: 2,
-          interaction_type: 'NOTE',
-          notes: 'Interested in advanced classes. Needs weekend batch info.',
-          date: new Date(Date.now() - 86400000).toISOString(),
-          author_name: 'Super Admin'
-        }
-      ]);
+      // No placeholder history: show an empty timeline with the real error
+      setInteractions([]);
+      setInteractionsError(apiErrorMessage(err, 'Activity history could not be loaded.'));
     } finally {
       setLoadingInteractions(false);
     }
@@ -370,20 +366,8 @@ export default function LeadDetailsScreen() {
       fetchInteractions();
     } catch (err) {
       console.log('Failed to log interaction:', err);
-      Alert.alert('Log Activity', 'Mock activity logged locally.');
-      // Local addition for simulation
-      const newAct: InteractionItem = {
-        id: Date.now(),
-        interaction_type: noteType,
-        call_status: noteType === 'WHATSAPP' ? whatsappStatus : undefined,
-        notes: noteText,
-        date: new Date().toISOString(),
-        author_name: 'Super Admin'
-      };
-      setInteractions(prev => [newAct, ...prev]);
-      setNoteText('');
-      setFollowUpDate(null);
-      setShowAddForm(false);
+      // Real error; the form keeps its content so the user can retry, and nothing is added locally
+      Alert.alert('Could not log activity', apiErrorMessage(err, 'The activity was not saved. Please try again.'));
     } finally {
       setSubmittingNote(false);
     }
@@ -413,6 +397,34 @@ export default function LeadDetailsScreen() {
     return (
       <View style={[styles.center, isDark && styles.darkBg]}>
         <ActivityIndicator size="large" color="#FBBF24" />
+      </View>
+    );
+  }
+
+  if (!student) {
+    return (
+      <View style={[styles.center, isDark && styles.darkBg, { padding: 24 }]}>
+        <FontAwesome5 name="exclamation-circle" size={36} color="#F59E0B" />
+        <Text style={{ marginTop: 12, fontSize: 17, fontWeight: '700', color: '#0F172A', textAlign: 'center' }}>
+          Lead unavailable
+        </Text>
+        <Text style={{ marginTop: 8, fontSize: 14, color: '#475569', textAlign: 'center', lineHeight: 20 }}>
+          {loadError || 'This lead could not be loaded.'}
+        </Text>
+        <View style={{ flexDirection: 'row', marginTop: 20 }}>
+          <TouchableOpacity
+            onPress={() => router.back()}
+            style={{ paddingVertical: 10, paddingHorizontal: 18, borderRadius: 10, backgroundColor: '#E2E8F0', marginRight: 10 }}
+          >
+            <Text style={{ fontWeight: '600', color: '#0F172A' }}>Go back</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => { setLoading(true); fetchLeadDetails(); fetchInteractions(); }}
+            style={{ paddingVertical: 10, paddingHorizontal: 18, borderRadius: 10, backgroundColor: '#FBBF24' }}
+          >
+            <Text style={{ fontWeight: '700', color: '#0F172A' }}>Retry</Text>
+          </TouchableOpacity>
+        </View>
       </View>
     );
   }
@@ -951,6 +963,9 @@ export default function LeadDetailsScreen() {
                         <Text style={styles.audioTextMini}>{playingAudio === item.id.toString() ? 'Playing...' : 'Play Smartflo Recording'}</Text>
                       </TouchableOpacity>
                     )}
+                    {item.recording_hidden && (
+                      <Text style={styles.timelineAuthor}>Recording available to the lead owner only</Text>
+                    )}
                     {item.author_name && (
                       <Text style={styles.timelineAuthor}>Logged by: {item.author_name}</Text>
                     )}
@@ -961,7 +976,7 @@ export default function LeadDetailsScreen() {
           ) : (
             <View style={[styles.emptyBox, isDark && styles.darkCard]}>
               <FontAwesome5 name="bell-slash" size={24} color="#64748B" style={{ marginBottom: 8 }} />
-              <Text style={styles.emptyText}>No call history or notes logged yet.</Text>
+              <Text style={styles.emptyText}>{interactionsError || 'No call history or notes logged yet.'}</Text>
             </View>
           )}
         </View>

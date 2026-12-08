@@ -3,11 +3,15 @@ import api from '../api/axios';
 import { motion } from 'framer-motion';
 import { Plus, X, Search, BarChart, Calendar, DollarSign, Users, ExternalLink, Edit2, Trash2, Link, Upload, TrendingUp, CheckCircle, Clock, Download, ArrowUpDown, ChevronLeft, ChevronRight, Phone, Layers, Megaphone, CheckSquare, AlertCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import TransferOwnershipOption from './TransferOwnershipOption';
+import { canTransferLeadOwnership, confirmOwnershipTransfer } from '../utils/leadOwnership';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer } from 'recharts';
 
 const CRMCampaigns = ({ onLeadClick }) => {
     const { user: authUser } = useAuth();
     const canAssignTasks = ['SUPER_ADMIN', 'ADMIN', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD'].includes(authUser?.role) || authUser?.is_manager;
+    // Same check as LeadTasksManagement (the backend enforces it too: 403 for anyone else)
+    const canTransferOwnership = canTransferLeadOwnership(authUser);
     
     // Tab State
     const [activeTab, setActiveTab] = useState('assigned'); 
@@ -101,6 +105,10 @@ const CRMCampaigns = ({ onLeadClick }) => {
         first_name: '', last_name: '', email: '', mobile: '', lead_status: ''
     });
     const [isSavingLead, setIsSavingLead] = useState(false);
+    // Status the Edit Lead form opened with (to send only a real change for working-access users)
+    const [editingLeadInitialStatus, setEditingLeadInitialStatus] = useState('');
+    // Working access (open task on someone else's lead): only the pipeline status may be edited
+    const isWorkingAccessLeadEdit = Boolean(editingLead?.working_access_only);
     
     // Form state
     const [formData, setFormData] = useState({
@@ -126,6 +134,10 @@ const CRMCampaigns = ({ onLeadClick }) => {
     const [taskAssignee, setTaskAssignee] = useState('');
     const [creatingTask, setCreatingTask] = useState(false);
     const [taskError, setTaskError] = useState('');
+    // "Also transfer lead ownership to the task assignee" (managers / admins only; default unticked)
+    const [transferOwnership, setTransferOwnership] = useState(false);
+    // Lead rows seen on any page, by id, so leads selected on other pages still show their name in the task modal
+    const [leadCache, setLeadCache] = useState({});
 
     // Campaign Report States
     const [selectedReportCampaign, setSelectedReportCampaign] = useState(null);
@@ -360,8 +372,14 @@ const CRMCampaigns = ({ onLeadClick }) => {
             }
 
             console.log('[fetchLeads] URL:', url);
-            const res = await api.get(url); 
-            setLeads(res.data.results || res.data || []);
+            const res = await api.get(url);
+            const leadRows = res.data.results || res.data || [];
+            setLeads(leadRows);
+            setLeadCache(prev => {
+                const next = { ...prev };
+                leadRows.forEach(l => { next[l.id] = l; });
+                return next;
+            });
             if (res.data.count !== undefined) {
                 setTotalLeadsCount(res.data.count);
                 setTotalPages(Math.ceil(res.data.count / 20));
@@ -734,16 +752,31 @@ const CRMCampaigns = ({ onLeadClick }) => {
         setCreatingTask(true);
         setTaskError('');
         try {
-            await api.post('/crm/lead-tasks/', {
+            const url = '/crm/lead-tasks/';
+            const payload = {
                 title: taskName.trim(),
                 assigned_to: taskAssignee,
                 lead_ids: selectedLeads
-            });
-            alert(`Task "${taskName.trim()}" with ${selectedLeads.length} lead(s) created and assigned successfully.`);
+            };
+            const wantsTransfer = canTransferOwnership && transferOwnership;
+            if (wantsTransfer) {
+                // Dry run + confirm with the breakdown; cancelling keeps the modal open with its data
+                if (!(await confirmOwnershipTransfer(url, payload))) return;
+                payload.transfer_ownership = true;
+            }
+            const res = await api.post(url, payload);
+            const moved = res.data?.transfer_result?.total;
+            alert(`Task "${taskName.trim()}" with ${selectedLeads.length} lead(s) created and assigned successfully.${typeof moved === 'number' ? ` ${moved} lead(s) moved to the new owner.` : ''}`);
             setSelectedLeads([]);
             setShowAssignTaskModal(false);
             setTaskName('');
             setTaskAssignee('');
+            setTransferOwnership(false);
+            if (wantsTransfer) {
+                // The "Assigned To" column and the KPI / agent counts change with the owners
+                fetchLeads();
+                fetchAssignedStats();
+            }
         } catch (error) {
             console.error('Failed to create task:', error);
             setTaskError(error.response?.data?.error || 'Failed to create task. Please try again.');
@@ -850,6 +883,7 @@ const CRMCampaigns = ({ onLeadClick }) => {
 
     const handleEditLeadClick = (lead) => {
         setEditingLead(lead);
+        setEditingLeadInitialStatus('');
         let initialStatus = lead.lead_status || '';
         if (lead.lead_stage_id != null && pipelineStages[lead.lead_stage_id]) {
             initialStatus = String(lead.lead_stage_id);
@@ -869,12 +903,25 @@ const CRMCampaigns = ({ onLeadClick }) => {
             mobile: lead.mobile || '',
             lead_status: initialStatus
         });
+        setEditingLeadInitialStatus(String(initialStatus || ''));
     };
 
     const handleSaveLead = async (e) => {
         e.preventDefault();
         setIsSavingLead(true);
         try {
+            if (isWorkingAccessLeadEdit) {
+                // Working access: send only the status, and only when it changed (the server rejects other fields)
+                const newStatus = String(leadFormData.lead_status || '').trim();
+                if (!newStatus || newStatus === editingLeadInitialStatus) {
+                    setEditingLead(null);
+                    return;
+                }
+                await api.patch(`students/${editingLead.id}/`, { lead_status: newStatus });
+                fetchLeads(); // Refresh leads
+                setEditingLead(null);
+                return;
+            }
             const payload = { ...leadFormData };
             if (!payload.lead_status || !String(payload.lead_status).trim()) {
                 delete payload.lead_status;
@@ -884,7 +931,7 @@ const CRMCampaigns = ({ onLeadClick }) => {
             setEditingLead(null);
         } catch (error) {
             console.error('Error saving lead:', error);
-            alert('Failed to save lead details.');
+            alert(error.response?.data?.detail || 'Failed to save lead details.');
         } finally {
             setIsSavingLead(false);
         }
@@ -1785,6 +1832,7 @@ const CRMCampaigns = ({ onLeadClick }) => {
                                         setTaskName('');
                                         setTaskAssignee('');
                                         setTaskError('');
+                                        setTransferOwnership(false);
                                     }}
                                     className="flex items-center gap-1.5 px-3.5 py-1.5 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shadow-xs cursor-pointer"
                                     title="Assign selected leads as a task to a BDE executive"
@@ -2498,6 +2546,12 @@ const CRMCampaigns = ({ onLeadClick }) => {
                             </button>
                         </div>
                         <form onSubmit={handleSaveLead} className="p-5 space-y-4">
+                            {isWorkingAccessLeadEdit && (
+                                <p className="text-[11px] text-amber-800 bg-amber-50/60 border border-amber-200 rounded-xl p-3">
+                                    You are working on this lead through a task. You can change its pipeline status; other details can only be changed by the lead owner or a manager.
+                                </p>
+                            )}
+                            {!isWorkingAccessLeadEdit && (<>
                             <div className="grid grid-cols-2 gap-4">
                                 <div>
                                     <label className="block text-xs font-semibold text-slate-600 mb-1.5">First Name</label>
@@ -2538,6 +2592,7 @@ const CRMCampaigns = ({ onLeadClick }) => {
                                     onChange={(e) => setLeadFormData({...leadFormData, email: e.target.value})}
                                 />
                             </div>
+                            </>)}
                             <div>
                                 <label className="block text-xs font-semibold text-slate-600 mb-1.5">Pipeline Status</label>
                                 <select 
@@ -2558,7 +2613,7 @@ const CRMCampaigns = ({ onLeadClick }) => {
                             </div>
 
                             {/* Meta Lead Quality Feedback Section */}
-                            {editingLead?.meta_lead_id && (
+                            {editingLead?.meta_lead_id && !isWorkingAccessLeadEdit && (
                                 <div className="border border-blue-100 rounded-xl p-3 bg-blue-50/40">
                                     <div className="flex items-center gap-1.5 mb-2">
                                         <div className="w-4 h-4 rounded-full bg-blue-600 flex items-center justify-center">
@@ -3116,7 +3171,11 @@ const CRMCampaigns = ({ onLeadClick }) => {
                                 Assign as Task
                             </h3>
                             <button
-                                onClick={() => !creatingTask && setShowAssignTaskModal(false)}
+                                onClick={() => {
+                                    if (creatingTask) return;
+                                    setShowAssignTaskModal(false);
+                                    setTransferOwnership(false);
+                                }}
                                 className="text-slate-400 hover:text-slate-600"
                             >
                                 <X size={20} />
@@ -3151,11 +3210,15 @@ const CRMCampaigns = ({ onLeadClick }) => {
                                     <label className="text-xs font-semibold text-slate-700">
                                         Selected Leads ({selectedLeads.length})
                                     </label>
-                                    <span className="text-[11px] text-slate-400">Original ownership remains intact</span>
+                                    {canTransferOwnership && transferOwnership ? (
+                                        <span className="text-[11px] font-semibold text-amber-600">Ownership will move to the assignee</span>
+                                    ) : (
+                                        <span className="text-[11px] text-slate-400">Original ownership remains intact</span>
+                                    )}
                                 </div>
                                 <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg p-2.5 bg-slate-50 divide-y divide-slate-100 space-y-1">
                                     {selectedLeads.map(leadId => {
-                                        const lead = leads.find(s => s.id === leadId);
+                                        const lead = leads.find(s => s.id === leadId) || leadCache[leadId];
                                         return (
                                             <div key={leadId} className="flex items-center justify-between py-1 text-xs">
                                                 <span className="font-semibold text-slate-800">
@@ -3190,10 +3253,18 @@ const CRMCampaigns = ({ onLeadClick }) => {
                                 </select>
                             </div>
 
+                            {canTransferOwnership && (
+                                <TransferOwnershipOption
+                                    checked={transferOwnership}
+                                    onChange={setTransferOwnership}
+                                    disabled={creatingTask}
+                                />
+                            )}
+
                             <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
                                 <button
                                     type="button"
-                                    onClick={() => setShowAssignTaskModal(false)}
+                                    onClick={() => { setShowAssignTaskModal(false); setTransferOwnership(false); }}
                                     disabled={creatingTask}
                                     className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
                                 >

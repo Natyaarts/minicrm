@@ -29,7 +29,7 @@ def create_lead_from_call(call_id, user, first_name='', last_name=''):
 
     User = get_user_model()
     with transaction.atomic():
-        call = SmartfloCall.objects.select_for_update().select_related('agent').filter(pk=call_id).first()
+        call = SmartfloCall.objects.select_for_update(of=('self',)).select_related('agent').filter(pk=call_id).first()
         if call is None:
             raise LeadActionError('Call not found.', 404)
         if call.lead_id:
@@ -74,7 +74,7 @@ def save_call_notes(call, user, notes='', next_followup_date=None, pipeline_stat
 
     notes = (notes or '').strip()
     with transaction.atomic():
-        call = SmartfloCall.objects.select_for_update().select_related('lead').get(pk=call.pk)
+        call = SmartfloCall.objects.select_for_update(of=('self',)).select_related('lead').get(pk=call.pk)
         if notes:
             ledger.save_agent_notes(call, notes)
         lead = call.lead

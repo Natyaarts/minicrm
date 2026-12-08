@@ -1,6 +1,6 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
+import { Alert, Platform } from 'react-native';
 import client from '../api/client';
 import { getCurrentUserKey } from './ActiveCallSession';
 import {
@@ -684,14 +684,16 @@ export const syncPendingCalls = async () => {
 
     console.log(`[SyncManager] Processing ${queue.length} pending offline calls...`);
     const remainingQueue: any[] = [];
+    // Calls dropped because the server refused them (403: no access to the lead any more)
+    const droppedNoAccess: any[] = [];
 
     for (const item of queue) {
-      try {
-        const durNumber = Number(item.call_duration || 0);
-        const isConnected = durNumber > 0 && (item.call_status || '').toUpperCase() === 'CONNECTED';
-        const finalStatus = isConnected ? 'CONNECTED' : 'MISSED';
-        const finalDuration = isConnected ? String(durNumber) : '0';
+      const durNumber = Number(item.call_duration || 0);
+      const isConnected = durNumber > 0 && (item.call_status || '').toUpperCase() === 'CONNECTED';
+      const finalStatus = isConnected ? 'CONNECTED' : 'MISSED';
+      const finalDuration = isConnected ? String(durNumber) : '0';
 
+      const buildFormData = (includePipelineStatus: boolean) => {
         const formData = new FormData();
         if (item.student && item.student !== '0') formData.append('student', String(item.student));
         formData.append('interaction_type', 'CALL');
@@ -703,7 +705,7 @@ export const syncPendingCalls = async () => {
         formData.append('call_status', finalStatus);
         formData.append('call_duration', finalDuration);
         formData.append('notes', item.notes || `Call Logged via Mobile Sync (${item.call_direction || 'OUTGOING'})`);
-        if (item.pipeline_status) formData.append('pipeline_status', String(item.pipeline_status));
+        if (includePipelineStatus && item.pipeline_status) formData.append('pipeline_status', String(item.pipeline_status));
         if (item.next_followup_date) formData.append('next_followup_date', item.next_followup_date);
         if (item.start_time) formData.append('start_time', item.start_time);
         if (item.end_time) formData.append('end_time', item.end_time);
@@ -725,10 +727,40 @@ export const syncPendingCalls = async () => {
             name: recName
           } as any);
         }
+        return formData;
+      };
 
-        const res = await client.post('/crm/interactions/', formData, {
+      const postCall = (includePipelineStatus: boolean) =>
+        client.post('/crm/interactions/', buildFormData(includePipelineStatus), {
           headers: { 'Content-Type': 'multipart/form-data' }
         });
+
+      try {
+        let res: any;
+        try {
+          res = await postCall(true);
+        } catch (firstErr: any) {
+          if (firstErr?.response?.status !== 403) throw firstErr;
+          // 403: the user may no longer change this lead's status (e.g. their task on it is completed).
+          // Retry once without the status change so the call itself is still logged.
+          if (!item.pipeline_status) {
+            droppedNoAccess.push(item);
+            continue;
+          }
+          try {
+            res = await postCall(false);
+            console.log(`[SyncManager] Synced call ${item.mobile_call_id} without its status change (403 on status)`);
+          } catch (retryErr: any) {
+            if (retryErr?.response) {
+              // The server answered again: give up on this call instead of retrying it forever
+              droppedNoAccess.push(item);
+            } else {
+              // Network problem on the retry: keep it, without the refused status change
+              remainingQueue.push({ ...item, pipeline_status: undefined });
+            }
+            continue;
+          }
+        }
         console.log(`[SyncManager] Successfully synced offline call: ${item.mobile_call_id}`);
 
         if (isConnected && item.recordedFilePath) {
@@ -751,6 +783,27 @@ export const syncPendingCalls = async () => {
     }
 
     await AsyncStorage.setItem(PENDING_CALLS_STORAGE_KEY, JSON.stringify(remainingQueue));
+
+    if (droppedNoAccess.length > 0) {
+      for (const item of droppedNoAccess) {
+        if (item.recordedFilePath) {
+          // The call will not be saved: free its recording so it is not held for this call any more
+          await releaseRecordingReservation({ mobileCallId: item.mobile_call_id, uri: item.recordedFilePath });
+        }
+      }
+      const numbers = droppedNoAccess
+        .map(i => i.customer_number || i.receiver_number || i.caller_number)
+        .filter(Boolean)
+        .slice(0, 5)
+        .join(', ');
+      Alert.alert(
+        'Call log not saved',
+        (droppedNoAccess.length === 1
+          ? `A call log${numbers ? ` (${numbers})` : ''} could not be saved`
+          : `${droppedNoAccess.length} call logs${numbers ? ` (${numbers})` : ''} could not be saved`) +
+        ' because you no longer have access to that lead.'
+      );
+    }
   } catch (err) {
     console.error('[SyncManager] Error syncing pending calls:', err);
   }

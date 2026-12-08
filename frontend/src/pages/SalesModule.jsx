@@ -17,6 +17,8 @@ import CRMCampaigns from '../components/CRMCampaigns';
 import StatLeadsModal from '../components/StatLeadsModal';
 import SmartfloCallButton from '../components/SmartfloCallButton';
 import SmartfloInteractionBadge, { SmartfloRecordingPlayer } from '../components/SmartfloInteractionBadge';
+import TransferOwnershipOption from '../components/TransferOwnershipOption';
+import { canTransferLeadOwnership, confirmOwnershipTransfer } from '../utils/leadOwnership';
 
 
 // UI Components
@@ -64,6 +66,8 @@ const TB_CHIP = "inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border tex
 const SalesModule = () => {
     const { user: authUser } = useAuth();
     const canAssignTasks = ['SUPER_ADMIN', 'ADMIN', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD'].includes(authUser?.role) || authUser?.is_manager;
+    // Same check as LeadTasksManagement / CRMCampaigns (the backend enforces it too: 403 for anyone else)
+    const canTransferOwnership = canTransferLeadOwnership(authUser);
 
     // URL Params
     const [searchParams, setSearchParams] = useSearchParams();
@@ -424,6 +428,8 @@ const SalesModule = () => {
     const [taskAssignee, setTaskAssignee] = useState('');
     const [creatingTask, setCreatingTask] = useState(false);
     const [taskError, setTaskError] = useState('');
+    // "Also transfer lead ownership to the task assignee" (managers / admins only; default unticked)
+    const [transferOwnership, setTransferOwnership] = useState(false);
 
     const handleCreateLeadTask = async () => {
         if (creatingTask) return;
@@ -443,14 +449,23 @@ const SalesModule = () => {
         setCreatingTask(true);
         setTaskError('');
         try {
-            await api.post('/crm/lead-tasks/', {
+            const url = '/crm/lead-tasks/';
+            const payload = {
                 title: taskName.trim(),
                 assigned_to: taskAssignee,
                 lead_ids: selectedLeadIds
-            });
+            };
+            const wantsTransfer = canTransferOwnership && transferOwnership;
+            if (wantsTransfer) {
+                // Dry run + confirm with the breakdown; cancelling keeps the popup open with its data
+                if (!(await confirmOwnershipTransfer(url, payload))) return;
+                payload.transfer_ownership = true;
+            }
+            const res = await api.post(url, payload);
+            const moved = res.data?.transfer_result?.total;
             setToast({
                 title: "Task Created",
-                description: `Task "${taskName.trim()}" with ${selectedLeadIds.length} lead(s) created and assigned successfully.`,
+                description: `Task "${taskName.trim()}" with ${selectedLeadIds.length} lead(s) created and assigned successfully.${typeof moved === 'number' ? ` ${moved} lead(s) moved to the new owner.` : ''}`,
                 type: 'success'
             });
             setTimeout(() => setToast(null), 3500);
@@ -458,6 +473,11 @@ const SalesModule = () => {
             setShowAssignTaskModal(false);
             setTaskName('');
             setTaskAssignee('');
+            setTransferOwnership(false);
+            if (wantsTransfer) {
+                // The "Assigned To" column changes with the owners
+                fetchStudents();
+            }
         } catch (error) {
             console.error("Failed to create task:", error);
             setTaskError(error.response?.data?.error || 'Failed to create task. Please try again.');
@@ -561,6 +581,9 @@ const SalesModule = () => {
     const [salesSectionFilter, setSalesSectionFilter] = useState('');
     const [editingStudent, setEditingStudent] = useState(null);
     const [editFormData, setEditFormData] = useState({});
+    // Working access (open task on someone else's lead): only status and notes may be edited
+    const [editWorkFields, setEditWorkFields] = useState({ lead_status: '', cre_update: '' });
+    const isWorkingAccessEdit = Boolean(editingStudent?.working_access_only);
     const [editSubPrograms, setEditSubPrograms] = useState([]);
     const [editCourses, setEditCourses] = useState([]);
     const [studentPage, setStudentPage] = useState(1);
@@ -1018,6 +1041,7 @@ const SalesModule = () => {
             fetchStudents();
         } catch (err) {
             console.error(err);
+            setMessage({ type: 'error', text: err.response?.data?.detail || 'Restore failed' });
         }
     };
 
@@ -1031,6 +1055,7 @@ const SalesModule = () => {
             fetchStudents();
         } catch (err) {
             console.error(err);
+            setMessage({ type: 'error', text: err.response?.data?.detail || 'Permanent delete failed' });
         }
     };
 
@@ -1054,6 +1079,11 @@ const SalesModule = () => {
             sub_program: student.sub_program,
             course: student.course,
             dynamic_values: dynVals
+        });
+        const currentStage = findMatchingStage(student.lead_status, pipelineStages, student.lead_stage_id, student.lead_status_display);
+        setEditWorkFields({
+            lead_status: currentStage ? String(currentStage.id || currentStage.name) : String(student.lead_status || ''),
+            cre_update: student.cre_update || '',
         });
 
         // Pre-fetch cascaded options for the current student
@@ -1112,11 +1142,40 @@ const SalesModule = () => {
         e.preventDefault();
         setLoading(true);
         try {
+            if (isWorkingAccessEdit) {
+                // Working access: send only status / notes, and only what changed (the server rejects anything else)
+                const originalStage = findMatchingStage(editingStudent.lead_status, pipelineStages, editingStudent.lead_stage_id, editingStudent.lead_status_display);
+                const originalStatus = originalStage ? String(originalStage.id || originalStage.name) : String(editingStudent.lead_status || '');
+                const workPayload = {};
+                if (editWorkFields.lead_status && editWorkFields.lead_status !== originalStatus) {
+                    workPayload.lead_status = editWorkFields.lead_status;
+                }
+                if ((editWorkFields.cre_update || '') !== (editingStudent.cre_update || '')) {
+                    workPayload.cre_update = editWorkFields.cre_update;
+                }
+                if (Object.keys(workPayload).length === 0) {
+                    setEditingStudent(null);
+                    return;
+                }
+                await api.patch(`students/${editingStudent.id}/`, workPayload);
+                await fetchStudents();
+                setEditingStudent(null);
+                setMessage({ type: 'success', text: 'Lead updated' });
+                return;
+            }
             // Send dynamic_values as JSON string if needed, or directly as object
             const payload = {
                 ...editFormData,
                 dynamic_values: JSON.stringify(editFormData.dynamic_values)
             };
+            // Send assigned_to only when the user actually changed the owner (the select gives a string)
+            const originalOwner = editingStudent.assigned_to ?? null;
+            const newOwner = editFormData.assigned_to === '' || editFormData.assigned_to === undefined
+                ? null
+                : editFormData.assigned_to;
+            if (String(originalOwner ?? '') === String(newOwner ?? '')) {
+                delete payload.assigned_to;
+            }
             await api.patch(`students/${editingStudent.id}/`, payload);
 
             // Re-fetch list with all active filters and update pagination count
@@ -1126,7 +1185,8 @@ const SalesModule = () => {
             setMessage({ type: 'success', text: 'Application updated' });
         } catch (err) {
             console.error(err);
-            setMessage({ type: 'error', text: 'Update failed' });
+            const detail = err.response?.data?.detail || err.response?.data?.error;
+            setMessage({ type: 'error', text: detail ? `Update failed: ${detail}` : 'Update failed' });
         } finally {
             setLoading(false);
         }
@@ -1428,7 +1488,11 @@ const SalesModule = () => {
                                         Assign as Task
                                     </h3>
                                     <button
-                                        onClick={() => !creatingTask && setShowAssignTaskModal(false)}
+                                        onClick={() => {
+                                            if (creatingTask) return;
+                                            setShowAssignTaskModal(false);
+                                            setTransferOwnership(false);
+                                        }}
                                         className="text-slate-400 hover:text-slate-600"
                                     >
                                         <X size={20} />
@@ -1463,7 +1527,11 @@ const SalesModule = () => {
                                             <label className="text-xs font-semibold text-slate-700">
                                                 Selected Leads ({selectedLeadIds.length})
                                             </label>
-                                            <span className="text-[11px] text-slate-400">Original ownership remains intact</span>
+                                            {canTransferOwnership && transferOwnership ? (
+                                                <span className="text-[11px] font-semibold text-amber-600">Ownership will move to the assignee</span>
+                                            ) : (
+                                                <span className="text-[11px] text-slate-400">Original ownership remains intact</span>
+                                            )}
                                         </div>
                                         <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg p-2.5 bg-slate-50 divide-y divide-slate-100 space-y-1">
                                             {selectedLeadIds.map(leadId => {
@@ -1502,10 +1570,18 @@ const SalesModule = () => {
                                         </select>
                                     </div>
 
+                                    {canTransferOwnership && (
+                                        <TransferOwnershipOption
+                                            checked={transferOwnership}
+                                            onChange={setTransferOwnership}
+                                            disabled={creatingTask}
+                                        />
+                                    )}
+
                                     <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
                                         <button
                                             type="button"
-                                            onClick={() => setShowAssignTaskModal(false)}
+                                            onClick={() => { setShowAssignTaskModal(false); setTransferOwnership(false); }}
                                             disabled={creatingTask}
                                             className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition-colors"
                                         >
@@ -1831,6 +1907,7 @@ const SalesModule = () => {
                                                     setTaskName('');
                                                     setTaskAssignee('');
                                                     setTaskError('');
+                                                    setTransferOwnership(false);
                                                 }}
                                                 className="flex items-center gap-1.5 px-3.5 py-1.5 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold rounded-lg transition-colors shadow-xs whitespace-nowrap cursor-pointer"
                                                 title="Assign selected leads as a task to a BDE executive"
@@ -3200,6 +3277,38 @@ const SalesModule = () => {
                         </div>
 
                         <form onSubmit={handleUpdateStudent} className="space-y-4">
+                            {isWorkingAccessEdit && (
+                                <div className="bg-amber-50/60 border border-amber-200 rounded-xl p-4 space-y-3 text-left">
+                                    <p className="text-[11px] text-amber-800">
+                                        You are working on this lead through a task. You can change its status and notes; other details can only be changed by the lead owner or a manager.
+                                    </p>
+                                    <div>
+                                        <label className="text-[10px] font-semibold text-slate-600 mb-1 block">Status</label>
+                                        <select
+                                            className="w-full px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs outline-none focus:border-indigo-500 shadow-sm"
+                                            value={editWorkFields.lead_status}
+                                            onChange={(e) => setEditWorkFields(prev => ({ ...prev, lead_status: e.target.value }))}
+                                        >
+                                            {editWorkFields.lead_status && !pipelineStages.some(stage => String(stage.id || stage.name) === editWorkFields.lead_status) && (
+                                                <option value={editWorkFields.lead_status}>{editingStudent.lead_status_display || editWorkFields.lead_status}</option>
+                                            )}
+                                            {pipelineStages.map(stage => (
+                                                <option key={stage.id} value={String(stage.id || stage.name)}>{stage.name}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className="text-[10px] font-semibold text-slate-600 mb-1 block">Notes (CRE update)</label>
+                                        <textarea
+                                            rows={3}
+                                            className="w-full px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs outline-none focus:border-indigo-500 shadow-sm"
+                                            value={editWorkFields.cre_update}
+                                            onChange={(e) => setEditWorkFields(prev => ({ ...prev, cre_update: e.target.value }))}
+                                        />
+                                    </div>
+                                </div>
+                            )}
+                            <fieldset disabled={isWorkingAccessEdit} className={isWorkingAccessEdit ? 'opacity-60' : ''}>
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4">
                                 <div className="md:col-span-2 bg-slate-50 p-4 rounded-xl border border-slate-200 text-left">
                                     <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">Program Selection</h4>
@@ -3353,6 +3462,7 @@ const SalesModule = () => {
                                     );
                                 })}
                             </div>
+                            </fieldset>
 
                             <div className="pt-4 flex gap-3">
                                 <button

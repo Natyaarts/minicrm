@@ -24,8 +24,21 @@ logger = logging.getLogger(__name__)
 
 # A click-to-call still INITIATED after this long is treated as abandoned (no webhook arrived).
 ACTIVE_INITIATED_WINDOW = datetime.timedelta(minutes=2)
-# An ANSWERED call without a hangup event after this long is treated as finished.
+# An ANSWERED call without a hangup event after this long is treated as finished (call pop-up).
 ACTIVE_ANSWERED_WINDOW = datetime.timedelta(hours=2)
+# Click-to-call busy check: an ANSWERED call blocks a new call only while it was updated within this many
+# minutes (settings.SMARTFLO_ACTIVE_ANSWERED_MINUTES), so a call whose hangup webhook was lost stops blocking.
+DEFAULT_ACTIVE_ANSWERED_MINUTES = 45
+
+
+def active_answered_busy_window():
+    try:
+        minutes = int(getattr(settings, 'SMARTFLO_ACTIVE_ANSWERED_MINUTES', DEFAULT_ACTIVE_ANSWERED_MINUTES))
+    except (TypeError, ValueError):
+        minutes = DEFAULT_ACTIVE_ANSWERED_MINUTES
+    if minutes <= 0:
+        minutes = DEFAULT_ACTIVE_ANSWERED_MINUTES
+    return datetime.timedelta(minutes=minutes)
 
 ERROR_HTTP_STATUS = {
     'config': status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -81,7 +94,7 @@ class ClickToCallView(APIView):
                 agent=request.user, direction=SmartfloCall.DIRECTION_OUTBOUND,
             ).filter(
                 Q(status=SmartfloCall.INITIATED, created_at__gte=now - ACTIVE_INITIATED_WINDOW)
-                | Q(status=SmartfloCall.ANSWERED, created_at__gte=now - ACTIVE_ANSWERED_WINDOW)
+                | Q(status=SmartfloCall.ANSWERED, updated_at__gte=now - active_answered_busy_window())
             ).exists()
             if busy:
                 return Response({'error': 'You already have a Smartflo call in progress. '

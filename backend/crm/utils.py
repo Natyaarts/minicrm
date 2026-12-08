@@ -288,6 +288,186 @@ def check_is_sales_manager(user) -> bool:
     return False
 
 
+SALES_SIDE_ROLES = ['SALES', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD']
+
+
+def can_transfer_lead_ownership(user) -> bool:
+    """Only managers, admins and superadmins may move lead ownership with a task (the 'transfer' checkbox)."""
+    return check_is_sales_manager(user)
+
+
+def _working_access_item_q(user):
+    from django.db.models import Q
+    return Q(is_completed=False) & (Q(assigned_to=user) | Q(assigned_to__isnull=True, task__assigned_to=user))
+
+
+def _working_access_task_qs(user):
+    from .models import Task
+    return (
+        Task.objects.filter(status='PENDING', assigned_to=user, student__isnull=False)
+        .exclude(created_by=user)
+        .exclude(source=Task.SOURCE_AUTO_FOLLOWUP)
+    )
+
+
+def working_access_lead_ids(user):
+    """
+    Lazy values('pk') subquery of the leads `user` may work on because of an OPEN task, whoever owns them:
+    - an incomplete LeadTaskItem whose worker is the user (worker = item.assigned_to, else task.assigned_to), or
+    - a PENDING crm.Task assigned to the user, unless the user created it themselves or it is an automatic
+      follow-up from their own call (a user cannot grant themselves access). Old tasks with no created_by
+      (before crm 0026) DO grant access: see the report_working_access command.
+    Access ends as soon as the item is completed / the task is no longer PENDING.
+    Use it inside a filter (pk__in=...): it runs as part of the outer query, not as a separate Python list.
+    """
+    from django.db.models import Q
+    from core.models import Student
+    from .models import LeadTaskItem
+    if not user or not getattr(user, 'is_authenticated', False):
+        return Student.objects.none().values('pk')
+    item_leads = LeadTaskItem.objects.filter(_working_access_item_q(user)).values('lead_id')
+    task_leads = _working_access_task_qs(user).values('student_id')
+    return Student.objects.filter(Q(pk__in=item_leads) | Q(pk__in=task_leads)).values('pk')
+
+
+def _request_cache(request):
+    """Per-request dict for working-access lookups (None without a request: no caching)."""
+    if request is None:
+        return None
+    cache = getattr(request, '_working_access_cache', None)
+    if cache is None:
+        cache = {}
+        try:
+            setattr(request, '_working_access_cache', cache)
+        except Exception:
+            return None
+    return cache
+
+
+def has_any_working_access(user, request=None) -> bool:
+    """True when the user has at least one open task giving working access (cached per request)."""
+    if not user or not getattr(user, 'is_authenticated', False):
+        return False
+    cache = _request_cache(request)
+    key = ('any', user.pk)
+    if cache is not None and key in cache:
+        return cache[key]
+    from .models import LeadTaskItem
+    result = (
+        LeadTaskItem.objects.filter(_working_access_item_q(user)).exists()
+        or _working_access_task_qs(user).exists()
+    )
+    if cache is not None:
+        cache[key] = result
+    return result
+
+
+def has_working_access(user, lead_id, request=None) -> bool:
+    """Working access to one lead: two indexed EXISTS queries (cached per request)."""
+    if not lead_id or not user or not getattr(user, 'is_authenticated', False):
+        return False
+    try:
+        lead_id = int(lead_id)
+    except (TypeError, ValueError):
+        return False
+    cache = _request_cache(request)
+    key = ('lead', user.pk, lead_id)
+    if cache is not None and key in cache:
+        return cache[key]
+    from .models import LeadTaskItem
+    result = (
+        LeadTaskItem.objects.filter(_working_access_item_q(user), lead_id=lead_id).exists()
+        or _working_access_task_qs(user).filter(student_id=lead_id).exists()
+    )
+    if cache is not None:
+        cache[key] = result
+    return result
+
+
+def is_mentor_side_user(user) -> bool:
+    """Mentor / academic staff (never admins). Mentors and sales are fully separate."""
+    role = str(getattr(user, 'role', '') or '').upper().strip()
+    if getattr(user, 'is_superuser', False) or role in ('SUPER_ADMIN', 'ADMIN'):
+        return False
+    return role in MENTOR_SIDE_ROLES or role in ('HEAD - MENTOR', 'ACADEMIC MENTOR')
+
+
+def sales_lead_scope_q(user, request=None):
+    """
+    The Q restricting which leads a sales-side user sees through ownership/team/section (the rules of
+    StudentViewSet.get_queryset), or None when the user is unrestricted / not on the sales side.
+    Working access is NOT included: callers OR it in. Cached per request when `request` is given.
+    """
+    if not user or not getattr(user, 'is_authenticated', False) or getattr(user, 'role', '') not in SALES_SIDE_ROLES:
+        return None
+    cache = _request_cache(request)
+    key = ('scope', user.pk)
+    if cache is not None and key in cache:
+        return cache[key]
+    scope = _sales_lead_scope_q(user)
+    if cache is not None:
+        cache[key] = scope
+    return scope
+
+
+def _sales_lead_scope_q(user):
+    from django.db.models import Q
+    scope = Q()
+    restricted = False
+    user_section = getattr(user, 'sales_section', 'BOTH')
+    if user_section and user_section != 'BOTH':
+        scope &= Q(assigned_to__sales_section=user_section) | Q(sales_section=user_section)
+        restricted = True
+    if not check_is_sales_manager(user):
+        scope &= Q(assigned_to=user)
+        restricted = True
+    elif user.role == 'TEAM_LEAD':
+        subordinates = user.get_all_subordinates() if hasattr(user, 'get_all_subordinates') else []
+        if not subordinates and hasattr(user, 'hrms_profile') and hasattr(user.hrms_profile, 'subordinates'):
+            hrms_subs = user.hrms_profile.subordinates.select_related('user').all()
+            subordinates = [sub.user for sub in hrms_subs if sub.user]
+        if subordinates:
+            scope &= Q(assigned_to_id__in=[user.id] + [s.id for s in subordinates])
+            restricted = True
+    return scope if restricted else None
+
+
+def user_has_full_lead_access(user, lead, request=None) -> bool:
+    """
+    True when the user may do everything on the lead (not just working access): admins and superusers,
+    sales managers within their scope and the owner. Mentor / academic roles get False: mentors and sales
+    are separate, so they never get sales-lead powers such as changing the pipeline status (their own
+    mentor features use their own rules and do not call this). Students and other roles get False unless
+    they are managers.
+    """
+    if not user or not getattr(user, 'is_authenticated', False) or lead is None:
+        return False
+    role = getattr(user, 'role', '') or ''
+    if getattr(user, 'is_superuser', False) or role in ('SUPER_ADMIN', 'ADMIN'):
+        return True
+    if is_mentor_side_user(user):
+        return False
+    if lead.assigned_to_id and lead.assigned_to_id == user.id:
+        return True
+    scope = sales_lead_scope_q(user, request)
+    if scope is None:
+        return check_is_sales_manager(user)
+    from core.models import Student
+    return Student.objects.filter(scope, pk=lead.pk).exists()
+
+
+def can_work_on_lead(user, lead, request=None) -> bool:
+    """
+    Owner, manager/admin (full access) or working access through an open task. Used for pipeline-status
+    changes through interactions: mentor / academic roles always get False (even with a task on the lead).
+    """
+    if lead is None:
+        return False
+    if is_mentor_side_user(user):
+        return False
+    return user_has_full_lead_access(user, lead, request) or has_working_access(user, lead.pk, request)
+
+
 # Roles on the mentor / academic side. Never treated as sales heads, whatever their job title.
 MENTOR_SIDE_ROLES = {'MENTOR', 'ACADEMIC', 'ACADEMIC_COORDINATOR', 'TEACHER', 'STUDENT'}
 

@@ -23,6 +23,23 @@ class LeadInteractionSerializer(serializers.ModelSerializer):
         model = LeadInteraction
         fields = '__all__'
 
+    RECORDING_FIELDS = ('audio_recording', 'recording_url', 'recording_file_or_url', 'audio_file_hash')
+
+    def to_representation(self, obj):
+        data = super().to_representation(obj)
+        # Working access (open task on someone else's lead) shows the timeline but not the owner's recordings:
+        # only the viewer's own calls keep their recording.
+        restricted = self.context.get('recording_restricted_lead_ids') or ()
+        if obj.student_id and obj.student_id in restricted:
+            request = self.context.get('request')
+            viewer_id = getattr(getattr(request, 'user', None), 'id', None)
+            if obj.author_id is None or obj.author_id != viewer_id:
+                for field in self.RECORDING_FIELDS:
+                    if field in data:
+                        data[field] = None
+                data['recording_hidden'] = True
+        return data
+
     def get_student_name(self, obj):
         if obj.student:
             name = f"{obj.student.first_name or ''} {obj.student.last_name or ''}".strip()

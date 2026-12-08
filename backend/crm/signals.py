@@ -26,12 +26,42 @@ def remember_old_values(sender, instance, **kwargs):
     if instance.pk:
         old = (
             Student.objects.filter(pk=instance.pk)
-            .values("lead_status", "lead_quality")
+            .values("lead_status", "lead_quality", "assigned_to_id")
             .first()
         )
 
     instance._old_status = old["lead_status"] if old else None
     instance._old_quality = old["lead_quality"] if old else None
+    instance._old_assigned_to_id = old["assigned_to_id"] if old else None
+    instance._had_row = bool(old)
+
+
+@receiver(post_save, sender=Student)
+def log_ownership_change(sender, instance, created, raw=False, **kwargs):
+    """
+    LeadOwnershipLog row for every owner change made through Student.save() (edit form, admin, imports...).
+    Callers may set instance._ownership_source / _ownership_changed_by / _ownership_task before saving.
+    queryset.update() paths (bulk assign, task transfer) skip signals and write their rows explicitly.
+    """
+    if raw or created or not getattr(instance, "_had_row", False):
+        return
+    update_fields = kwargs.get("update_fields")
+    if update_fields is not None and not ({"assigned_to", "assigned_to_id"} & set(update_fields)):
+        return
+    old_owner_id = getattr(instance, "_old_assigned_to_id", None)
+    if old_owner_id == instance.assigned_to_id:
+        return
+    from crm.models import LeadOwnershipLog
+    LeadOwnershipLog.objects.create(
+        lead=instance,
+        old_owner_id=old_owner_id,
+        new_owner_id=instance.assigned_to_id,
+        changed_by=getattr(instance, "_ownership_changed_by", None),
+        source=getattr(instance, "_ownership_source", None) or LeadOwnershipLog.SOURCE_OTHER,
+        task=getattr(instance, "_ownership_task", None),
+    )
+    # The next save of this same object compares against the new owner
+    instance._old_assigned_to_id = instance.assigned_to_id
 
 
 @receiver(post_save, sender=Student)

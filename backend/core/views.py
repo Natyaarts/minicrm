@@ -423,7 +423,73 @@ class StudentViewSet(viewsets.ModelViewSet):
             allowed_roles = ['SALES', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD', 'ADMIN', 'SUPER_ADMIN']
             if user.role not in allowed_roles and not user.is_superuser and not user.is_staff:
                 return Response({'detail': 'You do not have permission to modify CRE Update.'}, status=status.HTTP_403_FORBIDDEN)
+
+        denied = self._check_working_access_edit(request, partial=kwargs.get('partial', False))
+        if denied is not None:
+            return denied
         return super().update(request, *args, **kwargs)
+
+    # A user who reaches a lead only through working access (open task, not the owner) may change these only.
+    # Student has no `notes` column: its notes field is `cre_update`; `notes` is accepted for clients that send it.
+    WORKING_ACCESS_EDITABLE_FIELDS = {'lead_status', 'cre_update', 'notes'}
+    # The only actions whose queryset includes working-access leads (see get_queryset)
+    WORKING_ACCESS_ACTIONS = frozenset({'list', 'retrieve', 'update', 'partial_update'})
+
+    def get_object(self):
+        # One fetch per request: update() runs get_object in _check_working_access_edit, in
+        # UpdateModelMixin.update and in perform_update (old status), each with the full prefetch set
+        cached = getattr(self, '_object_cache', None)
+        if cached is None:
+            cached = super().get_object()
+            self._object_cache = cached
+        return cached
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context['working_access_only_ids'] = self._working_access_only_ids()
+        return context
+
+    def _working_access_only_ids(self):
+        """
+        Lead ids the user reaches ONLY through working access (one query, and only when the user has an
+        open task at all): outside the owner / team / section scope of sales_lead_scope_q.
+        """
+        user = getattr(self.request, 'user', None)
+        if self.action not in self.WORKING_ACCESS_ACTIONS or not user or not user.is_authenticated:
+            return frozenset()
+        from crm.utils import SALES_SIDE_ROLES, sales_lead_scope_q, has_any_working_access, working_access_lead_ids
+        if user.role not in SALES_SIDE_ROLES or not has_any_working_access(user, self.request):
+            return frozenset()
+        scope = sales_lead_scope_q(user, self.request)
+        if scope is None:
+            return frozenset()
+        return frozenset(
+            Student.objects.filter(pk__in=working_access_lead_ids(user)).exclude(scope)
+            .values_list('pk', flat=True)
+        )
+
+    def _check_working_access_edit(self, request, partial):
+        """403 Response when a working-access-only user edits anything other than status / notes, else None."""
+        user = request.user
+        if not user or not user.is_authenticated:
+            return None
+        from crm.utils import user_has_full_lead_access, SALES_SIDE_ROLES
+        if user.role not in SALES_SIDE_ROLES:
+            return None
+        instance = self.get_object()  # 404 when the user has neither ownership nor working access
+        if user_has_full_lead_access(user, instance, request):
+            return None
+        sent = set(request.data.keys()) if hasattr(request.data, 'keys') else set()
+        disallowed = sorted(sent - self.WORKING_ACCESS_EDITABLE_FIELDS)
+        if not partial or disallowed:
+            return Response({
+                'detail': (
+                    'You are working on this lead through a task and can only change its status and notes. '
+                    'The lead owner or a manager must make other changes.'
+                ),
+                'disallowed_fields': disallowed,
+            }, status=status.HTTP_403_FORBIDDEN)
+        return None
 
     
 
@@ -440,6 +506,12 @@ class StudentViewSet(viewsets.ModelViewSet):
             raise PermissionDenied(
                 "Authentication is required to change lead status."
             )
+
+        # An owner change from the edit form is logged by crm.signals.log_ownership_change with this source
+        serializer.instance._ownership_source = 'edit_form'
+        serializer.instance._ownership_changed_by = (
+            self.request.user if self.request.user.is_authenticated else None
+        )
 
         updated_instance = serializer.save()
         new_status = getattr(updated_instance, 'lead_status', None)
@@ -664,18 +736,19 @@ class StudentViewSet(viewsets.ModelViewSet):
             qs = qs.exclude(lead_status__iexact='DUPLICATE')
 
         if user.role in ['SALES', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD']:
+            from django.db.models import Q
+            scope_q = Q()
+            restricted = False
             user_section = getattr(user, 'sales_section', 'BOTH')
             if user_section and user_section != 'BOTH':
-                from django.db.models import Q
-                qs = qs.filter(
-                    Q(assigned_to__sales_section=user_section) |
-                    Q(sales_section=user_section)
-                )
-                
-            from crm.utils import check_is_sales_manager
+                scope_q &= Q(assigned_to__sales_section=user_section) | Q(sales_section=user_section)
+                restricted = True
+
+            from crm.utils import check_is_sales_manager, working_access_lead_ids, has_any_working_access
             if not check_is_sales_manager(user) and not is_duplicate_requested:
                 # STRICT ACCESS CONTROL: Standard SALES employee only sees leads assigned to them
-                qs = qs.filter(assigned_to=user)
+                scope_q &= Q(assigned_to=user)
+                restricted = True
             elif user.role == 'TEAM_LEAD' and not is_duplicate_requested:
                 subordinates = user.get_all_subordinates() if hasattr(user, 'get_all_subordinates') else []
                 if not subordinates and hasattr(user, 'hrms_profile') and hasattr(user.hrms_profile, 'subordinates'):
@@ -683,7 +756,16 @@ class StudentViewSet(viewsets.ModelViewSet):
                     subordinates = [sub.user for sub in hrms_subs if sub.user]
                 if subordinates:
                     team_user_ids = [user.id] + [s.id for s in subordinates]
-                    qs = qs.filter(assigned_to_id__in=team_user_ids)
+                    scope_q &= Q(assigned_to_id__in=team_user_ids)
+                    restricted = True
+
+            if restricted:
+                # Working access: leads (owned by someone else) on which the user has an OPEN task.
+                # Only for viewing and the status/notes edit (WORKING_ACCESS_ACTIONS); every other action
+                # (delete, restore, credentials, payments, messages, board, exports...) keeps owner/manager scope.
+                if self.action in self.WORKING_ACCESS_ACTIONS and has_any_working_access(user, self.request):
+                    scope_q = scope_q | Q(pk__in=working_access_lead_ids(user))
+                qs = qs.filter(scope_q)
         elif user.role in MENTOR_ROLES and user.role not in ('ADMIN', 'SUPER_ADMIN'):
             # Admins are in MENTOR_ROLES for mentor-endpoint access, but must keep the unrestricted student/lead view.
             # Mobile app sends own_only=true: only this mentor's own batches, no subordinates
@@ -708,7 +790,8 @@ class StudentViewSet(viewsets.ModelViewSet):
             qs = Student.objects.filter(user=user)
         
         # Apply Filters
-        if self.action != 'destroy':
+        # restore / permanent_delete act on trashed (inactive) leads; they are Super Admin only
+        if self.action not in ('destroy', 'restore', 'permanent_delete'):
             is_active = self.request.query_params.get('is_active', 'true').lower() == 'true'
             qs = qs.filter(is_active=is_active)
         
@@ -1070,6 +1153,15 @@ class StudentViewSet(viewsets.ModelViewSet):
             'total': sum(raw_counts.values()),
         })
 
+    @staticmethod
+    def _super_admin_only(request, what):
+        """403 Response unless the user is a Super Admin (same rule as perform_destroy), else None."""
+        user = request.user
+        role = str(getattr(user, 'role', '') or '').upper().strip()
+        if role == 'SUPER_ADMIN' or getattr(user, 'is_superuser', False):
+            return None
+        return Response({'detail': f'Only Super Admins can {what}.'}, status=status.HTTP_403_FORBIDDEN)
+
     def perform_destroy(self, instance):
         user = self.request.user
         user_role = str(user.role).upper().strip() if hasattr(user, 'role') else 'STUDENT'
@@ -1215,6 +1307,9 @@ class StudentViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def restore(self, request, pk=None):
+        denied = self._super_admin_only(request, 'restore leads')
+        if denied is not None:
+            return denied
         student = self.get_object()
         student.is_active = True
         student.save()
@@ -1248,6 +1343,9 @@ class StudentViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'])
     def permanent_delete(self, request, pk=None):
+        denied = self._super_admin_only(request, 'permanently delete leads')
+        if denied is not None:
+            return denied
         student = self.get_object()
         student.delete()
         return Response({'status': 'student permanently deleted'})
@@ -1524,16 +1622,23 @@ class StudentViewSet(viewsets.ModelViewSet):
         # Secure bulk assignment: DUPLICATE leads can never be assigned or unassigned via bulk operations
         students = Student.objects.filter(id__in=student_ids).exclude(lead_status__iexact='DUPLICATE')
         
+        from crm.services.ownership import bulk_assign_with_log
+
+        def assign_and_log(new_owner):
+            # queryset.update() skips signals: logs every owner change (LeadOwnershipLog) and notifies the
+            # new / previous owners after commit
+            bulk_assign_with_log(students, new_owner, request.user)
+
         if user_id:
             try:
                 assigned_user = get_user_model().objects.get(id=user_id)
-                students.update(assigned_to=assigned_user)
+                assign_and_log(assigned_user)
                 return Response({'status': f'Leads assigned to {assigned_user.first_name or assigned_user.username}'})
             except get_user_model().DoesNotExist:
                 return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
         else:
             # Unassign
-            students.update(assigned_to=None)
+            assign_and_log(None)
             return Response({'status': 'Leads unassigned'})
 
     @action(detail=True, methods=['post'])

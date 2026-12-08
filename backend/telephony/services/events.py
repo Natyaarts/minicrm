@@ -167,7 +167,7 @@ def apply_event(call, ev):
         call.hangup_cause = ev.hangup_cause
 
     # Status
-    new_status, explicit = status_from_event(ev, call.direction)
+    new_status, explicit = status_from_event(ev, call.direction, current_status=call.status)
     if new_status:
         current = call.status
         if RANK[new_status] > RANK[current]:

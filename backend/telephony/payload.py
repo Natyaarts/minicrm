@@ -202,8 +202,19 @@ def parse_payload(payload):
     return ev
 
 
-def status_from_event(ev, direction):
-    """(status or None, explicit). explicit=False means it was inferred from a generic hangup payload."""
+def _missed_status(ev, direction):
+    """(missed status, explicit) for a call that ended unanswered. MISSED when the direction is unknown."""
+    if direction == 'OUTBOUND':
+        return ('AGENT_MISSED' if ev.agent_missed_evidence else 'CUSTOMER_MISSED'), False
+    return 'MISSED', True
+
+
+def status_from_event(ev, direction, current_status=None):
+    """(status or None, explicit). explicit=False means it was inferred from a generic hangup payload.
+
+    current_status: the call's status before this event. A 'hangup' event always returns a final status
+    (never None), so a call can never stay INITIATED / ANSWERED after Smartflo said it ended: COMPLETED if
+    it was answered (billsec, call_status or an earlier ANSWERED), otherwise a missed status."""
     if ev.event in EVENT_STATUS and EVENT_STATUS[ev.event] is not None:
         status = EVENT_STATUS[ev.event]
         if direction == 'INBOUND' and status in ('AGENT_MISSED', 'CUSTOMER_MISSED'):
@@ -215,6 +226,10 @@ def status_from_event(ev, direction):
     s = ev.raw_status
     answered = ev.billsec > 0 or (s and ('answer' in s or 'complete' in s or 'connected' in s)
                                   and not any(w in s for w in ('miss', 'noanswer', 'no_answer', 'unanswer', 'not answered')))
+    if ev.event == 'hangup':
+        if answered or current_status == 'ANSWERED':
+            return 'COMPLETED', True
+        return _missed_status(ev, direction)
     if answered:
         finished = ev.event == 'hangup' or bool(ev.end_at) or ev.billsec > 0
         return ('COMPLETED' if finished else 'ANSWERED'), True

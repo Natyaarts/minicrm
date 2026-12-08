@@ -1,8 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Calendar, CheckCircle2, Clock, Phone, Mail } from 'lucide-react';
 import api from '../api/axios';
+import { useAuth } from '../context/AuthContext';
 
 const CRMTasks = () => {
+    const { user: authUser } = useAuth();
+    // "Also transfer lead ownership to the task assignee": managers / admins only (enforced by the backend too)
+    const canTransferOwnership = ['SUPER_ADMIN', 'ADMIN', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD'].includes(authUser?.role) || authUser?.is_manager;
+    const [transferOwnership, setTransferOwnership] = useState(false);
     const [tasks, setTasks] = useState([]);
     const [loading, setLoading] = useState(true);
     const [users, setUsers] = useState([]);
@@ -49,19 +54,31 @@ const CRMTasks = () => {
     const handleCreateTask = async (e) => {
         e.preventDefault();
         try {
-            await api.post('/crm/tasks/', {
+            const payload = {
                 ...newTask,
                 // datetime-local has no timezone; send the browser's local time as a UTC instant
                 due_date: newTask.due_date ? new Date(newTask.due_date).toISOString() : '',
                 assigned_to: newTask.assigned_to || null,
                 student: newTask.student || null
-            });
+            };
+            const wantsTransfer = canTransferOwnership && transferOwnership && payload.student && payload.assigned_to;
+            if (wantsTransfer) {
+                // Dry run first: show what would move, e.g. "1 lead will move: 1 from Asha. Continue?"
+                const preview = await api.post('/crm/tasks/', { ...payload, transfer_ownership: true, dry_run: true });
+                const message = preview.data?.transfer_preview?.message || 'No leads will change owner.';
+                if (!window.confirm(`${message}
+
+Continue?`)) return;
+                payload.transfer_ownership = true;
+            }
+            await api.post('/crm/tasks/', payload);
             setIsModalOpen(false);
             setNewTask({ title: '', due_date: '', task_type: 'CALL', status: 'PENDING', assigned_to: '', student: '' });
+            setTransferOwnership(false);
             fetchTasks();
         } catch (error) {
             console.error('Error creating task:', error);
-            alert("Failed to create task");
+            alert(error.response?.data?.error || error.response?.data?.detail || "Failed to create task");
         }
     };
 
@@ -209,6 +226,20 @@ const CRMTasks = () => {
                                     />
                                 </div>
                             </div>
+                            {canTransferOwnership && newTask.student && newTask.assigned_to && (
+                                <label className="flex items-start gap-2 p-3 bg-amber-50/60 border border-amber-200 rounded-lg cursor-pointer">
+                                    <input
+                                        type="checkbox"
+                                        checked={transferOwnership}
+                                        onChange={(e) => setTransferOwnership(e.target.checked)}
+                                        className="mt-0.5 accent-indigo-600"
+                                    />
+                                    <span className="text-xs text-slate-700">
+                                        <strong className="block text-slate-800">Also transfer lead ownership to the task assignee</strong>
+                                        Leave unticked to keep the current owner: the assignee can work on the lead until the task is done.
+                                    </span>
+                                </label>
+                            )}
                             <div className="pt-4 flex justify-end gap-2">
                                 <button type="button" onClick={() => setIsModalOpen(false)} className="px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 rounded-lg transition-colors">Cancel</button>
                                 <button type="submit" className="px-4 py-2 text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors">Save Reminder</button>

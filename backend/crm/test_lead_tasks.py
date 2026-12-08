@@ -523,7 +523,11 @@ class LeadTaskManagementTests(TestCase):
         self.assertIn(res_denied.status_code, [status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND])
 
     def test_16_lead_ownership_and_call_records_preserved(self):
-        """Creating and reassigning task does NOT modify original lead owner, overwrite call history, or reset lead status."""
+        """
+        Default (transfer_ownership not ticked): creating and reassigning a task does NOT modify the original lead
+        owner, overwrite call history, or reset lead status. The ticked case (ownership moves to the worker) is
+        covered in crm/test_lead_ownership_transfer.py.
+        """
         # Initial lead state
         initial_owner = self.lead1.assigned_to
         initial_status = self.lead1.lead_status
@@ -570,6 +574,24 @@ class LeadTaskManagementTests(TestCase):
         self.assertEqual(self.lead1.assigned_to, initial_owner)
         self.assertEqual(self.lead1.lead_status, initial_status)
         self.assertEqual(LeadInteraction.objects.filter(student=self.lead1).count(), 1)
+        from crm.models import LeadOwnershipLog
+        self.assertFalse(LeadOwnershipLog.objects.filter(lead=self.lead1).exists())
+
+    def test_16b_ticked_transfer_moves_ownership_to_worker(self):
+        """Ticked (transfer_ownership=true): the lead's owner becomes the task worker and the change is logged."""
+        from crm.models import LeadOwnershipLog
+        self.client.force_authenticate(user=self.super_admin)
+        res = self.client.post('/api/crm/lead-tasks/', {
+            'title': 'Ownership Handover',
+            'assigned_to': self.bde2.id,
+            'lead_ids': [self.lead1.id],
+            'transfer_ownership': True,
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.lead1.refresh_from_db()
+        self.assertEqual(self.lead1.assigned_to, self.bde2)
+        log = LeadOwnershipLog.objects.get(lead=self.lead1)
+        self.assertEqual((log.old_owner, log.new_owner, log.source), (self.bde1, self.bde2, 'task_transfer'))
 
     def test_17_multi_bde_task_creation_and_equal_distribution(self):
         """Creating task with multiple BDEs distributes leads approximately equally and deterministically."""

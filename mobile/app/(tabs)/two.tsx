@@ -453,13 +453,15 @@ export default function SalesScreen() {
   const refreshOpenedLead = async (leadId: string) => {
     if (!leadsRef.current.some(l => String(l.id) === String(leadId))) return;
     let fresh: any = null;
+    let lostAccess = false;
     try {
       const res = await client.get(`/students/${leadId}/`);
       fresh = res.data;
     } catch (e: any) {
       const status = e?.response?.status;
-      // 404/403: no longer visible to this user (reassigned, deleted). Anything else: keep the row as is
+      // 404/403: no longer visible to this user (reassigned, task completed, deleted). Anything else: keep the row as is
       if (status !== 404 && status !== 403) return;
+      lostAccess = true;
     }
     const keep = fresh && leadBelongsInCurrentTab(fresh);
     if (keep) {
@@ -467,9 +469,19 @@ export default function SalesScreen() {
       return;
     }
     // Check against the latest list, so a reset that already dropped the row doesn't decrement twice
-    if (!leadsRef.current.some(l => String(l.id) === String(leadId))) return;
+    const droppedRow = leadsRef.current.find(l => String(l.id) === String(leadId));
+    if (!droppedRow) return;
     setLeads(prev => prev.filter(l => String(l.id) !== String(leadId)));
     setTotalLeads(c => Math.max(0, c - 1));
+    if (lostAccess) {
+      // Say why the row disappeared instead of dropping it silently
+      const name = `${droppedRow.first_name || ''} ${droppedRow.last_name || ''}`.trim() || 'This lead';
+      Alert.alert(
+        'Lead no longer available',
+        `${name} was removed from your list: you no longer have access to it (it may have been reassigned, ` +
+        'your task on it completed, or it was deleted).'
+      );
+    }
   };
 
   const fetchRecentCalls = async (page = 1, reset = false) => {

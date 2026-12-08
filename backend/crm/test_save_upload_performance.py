@@ -339,6 +339,10 @@ class SaveAndUploadPerformanceTests(TestCase):
 
     def test_10_metadata_only_update_preserves_existing_audio_and_duration(self):
         """10. Updating notes or pipeline status preserves existing audio file, hash, and duration without re-hashing."""
+        # Changing pipeline_status via an interaction needs owner / working access / manager,
+        # so the BDE owns the lead here (this test is about audio preservation, not access).
+        self.lead.assigned_to = self.user
+        self.lead.save(update_fields=['assigned_to'])
         audio_file = SimpleUploadedFile("rec_preserve.m4a", make_m4a_audio(85), content_type="audio/m4a")
         resp = self.client.post('/api/crm/interactions/', {
             'interaction_type': 'CALL',

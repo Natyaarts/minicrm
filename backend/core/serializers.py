@@ -289,6 +289,9 @@ class StudentSerializer(serializers.ModelSerializer):
     lead_status_display = serializers.SerializerMethodField()
     lead_stage_id = serializers.SerializerMethodField()
     is_lead_status_resolved = serializers.SerializerMethodField()
+    # True when the requesting user reaches this lead only through working access (open task, not the owner,
+    # outside their team/section): the web edit form then allows status and notes only. Read-only.
+    working_access_only = serializers.SerializerMethodField()
     
     # Detail lists for read
     dynamic_values_list = StudentDynamicValueReadSerializer(source='dynamic_values', many=True, read_only=True)
@@ -347,6 +350,19 @@ class StudentSerializer(serializers.ModelSerializer):
             'is_active': {'default': True},
             'lead_status': {'allow_blank': True, 'required': False},
         }
+
+    def get_fields(self):
+        fields = super().get_fields()
+        # Only managers / admins / superadmins may change a lead's owner. For other logged-in users
+        # assigned_to is read-only: a value they send is ignored (StudentViewSet.perform_create still
+        # assigns a SALES user's own new lead to them via serializer.save(assigned_to=...)).
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if user is not None and user.is_authenticated and 'assigned_to' in fields:
+            from crm.utils import check_is_sales_manager
+            if not check_is_sales_manager(user):
+                fields['assigned_to'].read_only = True
+        return fields
 
     def get_total_paid(self, obj):
         return obj.transactions.aggregate(total=Sum('amount'))['total'] or 0
@@ -450,6 +466,9 @@ class StudentSerializer(serializers.ModelSerializer):
     def get_lead_status_display(self, obj):
         resolved = self._get_resolved_status(obj)
         return resolved.stage_name
+
+    def get_working_access_only(self, obj):
+        return obj.pk in (self.context.get('working_access_only_ids') or ())
 
     def get_lead_stage_id(self, obj):
         resolved = self._get_resolved_status(obj)

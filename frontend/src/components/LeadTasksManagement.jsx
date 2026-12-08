@@ -9,6 +9,8 @@ import {
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import SmartfloCallButton from './SmartfloCallButton';
+import TransferOwnershipOption from './TransferOwnershipOption';
+import { canTransferLeadOwnership, confirmOwnershipTransfer } from '../utils/leadOwnership';
 
 const STATUS_CONFIG = {
     PENDING: { label: 'Pending', badgeClass: 'bg-amber-50 text-amber-700 border-amber-200' },
@@ -19,6 +21,8 @@ const STATUS_CONFIG = {
 export default function LeadTasksManagement({ onLeadClick }) {
     const { user: authUser } = useAuth();
     const canManageTasks = ['SUPER_ADMIN', 'ADMIN', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD'].includes(authUser?.role) || authUser?.is_manager;
+    // The backend enforces this too (403 for anyone else)
+    const canTransferOwnership = canTransferLeadOwnership(authUser);
 
     const [tasks, setTasks] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -37,6 +41,7 @@ export default function LeadTasksManagement({ onLeadClick }) {
     const [reassignNotes, setReassignNotes] = useState('');
     const [reassigning, setReassigning] = useState(false);
     const [reassignError, setReassignError] = useState('');
+    const [reassignTransferOwnership, setReassignTransferOwnership] = useState(false);
 
     // Individual Lead Item Reassign Modal State
     const [reassignLeadModalItem, setReassignLeadModalItem] = useState(null);
@@ -44,6 +49,7 @@ export default function LeadTasksManagement({ onLeadClick }) {
     const [reassignLeadNotes, setReassignLeadNotes] = useState('');
     const [reassigningLead, setReassigningLead] = useState(false);
     const [reassignLeadError, setReassignLeadError] = useState('');
+    const [reassignLeadTransferOwnership, setReassignLeadTransferOwnership] = useState(false);
 
     // Delete Task Modal State
     const [deleteModalTask, setDeleteModalTask] = useState(null);
@@ -62,6 +68,8 @@ export default function LeadTasksManagement({ onLeadClick }) {
     const [bdeSearchQuery, setBdeSearchQuery] = useState('');
     const [creatingTask, setCreatingTask] = useState(false);
     const [createTaskError, setCreateTaskError] = useState('');
+    // "Also transfer lead ownership to the task assignee" (managers / admins only; default unticked)
+    const [createTransferOwnership, setCreateTransferOwnership] = useState(false);
     const fileInputRef = useRef(null);
 
     // Toggle Lead Item Completion State
@@ -160,6 +168,7 @@ export default function LeadTasksManagement({ onLeadClick }) {
         setNewAssigneeId('');
         setReassignNotes('');
         setReassignError('');
+        setReassignTransferOwnership(false);
     };
 
     const handleExecuteReassign = async () => {
@@ -171,12 +180,16 @@ export default function LeadTasksManagement({ onLeadClick }) {
         setReassigning(true);
         setReassignError('');
         try {
-            const res = await api.post(`/crm/lead-tasks/${reassignModalTask.id}/reassign/`, {
-                new_assignee_id: newAssigneeId,
-                notes: reassignNotes
-            });
+            const url = `/crm/lead-tasks/${reassignModalTask.id}/reassign/`;
+            const payload = { new_assignee_id: newAssigneeId, notes: reassignNotes };
+            if (reassignTransferOwnership) {
+                if (!(await confirmOwnershipTransfer(url, payload))) return;
+                payload.transfer_ownership = true;
+            }
+            const res = await api.post(url, payload);
 
-            showToast('Task successfully reassigned');
+            const moved = res.data?.transfer_result?.total;
+            showToast(moved ? `Task reassigned and ${moved} lead(s) moved to the new owner` : 'Task successfully reassigned');
             setReassignModalTask(null);
 
             setTasks(prev => prev.map(t => t.id === res.data.id ? {
@@ -204,6 +217,7 @@ export default function LeadTasksManagement({ onLeadClick }) {
         setNewLeadAssigneeId('');
         setReassignLeadNotes('');
         setReassignLeadError('');
+        setReassignLeadTransferOwnership(false);
     };
 
     const handleExecuteLeadReassign = async () => {
@@ -215,13 +229,19 @@ export default function LeadTasksManagement({ onLeadClick }) {
         setReassigningLead(true);
         setReassignLeadError('');
         try {
-            const res = await api.post(`/crm/lead-tasks/${selectedTask.id}/reassign/`, {
+            const url = `/crm/lead-tasks/${selectedTask.id}/reassign/`;
+            const payload = {
                 lead_id: reassignLeadModalItem.lead,
                 new_assignee_id: newLeadAssigneeId,
                 notes: reassignLeadNotes
-            });
+            };
+            if (reassignLeadTransferOwnership) {
+                if (!(await confirmOwnershipTransfer(url, payload))) return;
+                payload.transfer_ownership = true;
+            }
+            const res = await api.post(url, payload);
 
-            showToast('Lead successfully reassigned');
+            showToast(res.data?.transfer_result?.total ? 'Lead reassigned and ownership transferred' : 'Lead successfully reassigned');
             setReassignLeadModalItem(null);
             setSelectedTask(res.data);
 
@@ -402,9 +422,14 @@ export default function LeadTasksManagement({ onLeadClick }) {
                 lead_ids: leadIds,
                 assigned_to_ids: selectedBdeIds
             };
+            if (createTransferOwnership) {
+                if (!(await confirmOwnershipTransfer('/crm/lead-tasks/', payload))) return;
+                payload.transfer_ownership = true;
+            }
 
             const res = await api.post('/crm/lead-tasks/', payload);
-            showToast(`Task "${res.data.title}" created with ${leadIds.length} leads distributed across ${selectedBdeIds.length} executive(s)!`);
+            const moved = res.data?.transfer_result?.total;
+            showToast(`Task "${res.data.title}" created with ${leadIds.length} leads distributed across ${selectedBdeIds.length} executive(s)!${moved ? ` ${moved} lead(s) changed owner.` : ''}`);
 
             // Close modal & reset
             setIsAddTaskModalOpen(false);
@@ -412,6 +437,7 @@ export default function LeadTasksManagement({ onLeadClick }) {
             handleClearCsvFile();
             setSelectedBdeIds([]);
             setCreateTaskError('');
+            setCreateTransferOwnership(false);
 
             // Refresh tasks list
             fetchTasks();
@@ -1419,9 +1445,18 @@ export default function LeadTasksManagement({ onLeadClick }) {
                                     </div>
 
                                     <p className="text-[11px] text-indigo-700/80 italic">
-                                        ℹ Deterministic distribution rule: Every lead is assigned exactly once. Original CRM lead ownership remains unchanged.
+                                        ℹ Deterministic distribution rule: Every lead is assigned exactly once. {createTransferOwnership
+                                            ? 'Each lead will move to the executive it is assigned to.'
+                                            : 'Original CRM lead ownership remains unchanged.'}
                                     </p>
                                 </div>
+                            )}
+
+                            {canTransferOwnership && (
+                                <TransferOwnershipOption
+                                    checked={createTransferOwnership}
+                                    onChange={setCreateTransferOwnership}
+                                />
                             )}
 
                             {/* Modal Footer Buttons */}
@@ -1526,6 +1561,15 @@ export default function LeadTasksManagement({ onLeadClick }) {
                                 />
                             </div>
 
+                            {canTransferOwnership && (
+                                <TransferOwnershipOption
+                                    checked={reassignTransferOwnership}
+                                    onChange={setReassignTransferOwnership}
+                                >
+                                    The leads of this task's open items become owned by the new assignee. Completed items keep their owner.
+                                </TransferOwnershipOption>
+                            )}
+
                             <p className="text-[11px] text-slate-400">
                                 ℹ All associated leads, task progress, existing call logs, and notes are preserved.
                             </p>
@@ -1622,8 +1666,19 @@ export default function LeadTasksManagement({ onLeadClick }) {
                                 />
                             </div>
 
+                            {canTransferOwnership && (
+                                <TransferOwnershipOption
+                                    checked={reassignLeadTransferOwnership}
+                                    onChange={setReassignLeadTransferOwnership}
+                                >
+                                    This lead becomes owned by the new assignee.
+                                </TransferOwnershipOption>
+                            )}
+
                             <p className="text-[11px] text-slate-400">
-                                ℹ Lead history and original CRM ownership remain untouched. Only task responsibility is transferred.
+                                ℹ Lead history is preserved. {reassignLeadTransferOwnership
+                                    ? 'Lead ownership moves to the new assignee.'
+                                    : 'Original CRM ownership remains untouched. Only task responsibility is transferred.'}
                             </p>
 
                             <div className="flex justify-end gap-3 pt-2">

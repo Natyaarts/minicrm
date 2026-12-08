@@ -535,33 +535,42 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
+        from django.db.models import Q
         queryset = LeadInteraction.objects.select_related('student', 'author').all()
         if self.request.user.role in ['SALES', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD']:
-            from .utils import check_is_sales_manager
+            from .utils import check_is_sales_manager, working_access_lead_ids, has_any_working_access
+            scope_q = Q()
+            restricted = False
             if not check_is_sales_manager(self.request.user):
-                from django.db.models import Q
-                queryset = queryset.filter(Q(student__assigned_to=self.request.user) | Q(author=self.request.user))
+                scope_q &= Q(student__assigned_to=self.request.user) | Q(author=self.request.user)
+                restricted = True
             else:
                 user_section = getattr(self.request.user, 'sales_section', 'BOTH')
                 if user_section and user_section != 'BOTH':
-                    from django.db.models import Q
-                    queryset = queryset.filter(
+                    scope_q &= (
                         Q(student__assigned_to__sales_section=user_section) |
                         Q(student__sales_section=user_section) |
                         Q(author__sales_section=user_section)
                     )
+                    restricted = True
                 if self.request.user.role == 'TEAM_LEAD':
                     subordinates = self.request.user.get_all_subordinates() if hasattr(self.request.user, 'get_all_subordinates') else []
                     if not subordinates and hasattr(self.request.user, 'hrms_profile') and hasattr(self.request.user.hrms_profile, 'subordinates'):
                         hrms_subs = self.request.user.hrms_profile.subordinates.select_related('user').all()
                         subordinates = [sub.user for sub in hrms_subs if sub.user]
                     if subordinates:
-                        from django.db.models import Q
                         team_user_ids = [self.request.user.id] + [s.id for s in subordinates]
-                        queryset = queryset.filter(
+                        scope_q &= (
                             Q(student__assigned_to_id__in=team_user_ids) |
                             Q(author_id__in=team_user_ids)
                         )
+                        restricted = True
+            if restricted:
+                # Working access (open task on the lead): the full timeline of that lead.
+                # Recordings of other people's calls are hidden in the serializer (see get_serializer_context).
+                if has_any_working_access(self.request.user, self.request):
+                    scope_q = scope_q | Q(student_id__in=working_access_lead_ids(self.request.user))
+                queryset = queryset.filter(scope_q)
         student_id = self.request.query_params.get('student_id', None)
         if student_id is not None:
             if str(student_id).lower() in ['null', 'none', 'unmatched', '0']:
@@ -634,6 +643,45 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
                 queryset = queryset.filter(date__date__lte=parsed_end)
                 
         return queryset
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context['recording_restricted_lead_ids'] = self._recording_restricted_lead_ids()
+        return context
+
+    def _recording_restricted_lead_ids(self):
+        """
+        Leads the user reaches only through working access: their timeline is visible but recordings stay
+        owner-only (telephony.access.visible_leads), plus the user's own calls (handled in the serializer).
+        """
+        cached = getattr(self, '_recording_restricted_cache', None)
+        if cached is not None:
+            return cached
+        restricted = set()
+        user = self.request.user
+        if user and user.is_authenticated:
+            from .utils import working_access_lead_ids, has_any_working_access
+            if has_any_working_access(user, self.request):
+                from core.models import Student
+                from telephony.access import visible_leads
+                # One query: working-access leads the user cannot see through ownership/team (visible_leads)
+                restricted = set(
+                    Student.objects.filter(pk__in=working_access_lead_ids(user))
+                    .exclude(pk__in=visible_leads(user).values('pk'))
+                    .values_list('pk', flat=True)
+                )
+        self._recording_restricted_cache = restricted
+        return restricted
+
+    def _deny_unless_can_work_on(self, student):
+        """403 unless the user owns the lead, has working access to it, or is a manager / admin."""
+        from .utils import can_work_on_lead
+        if student is not None and not can_work_on_lead(self.request.user, student, self.request):
+            return Response(
+                {'error': 'You do not have access to this lead.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return None
 
     def create(self, request, *args, **kwargs):
         mobile_call_id = request.data.get('mobile_call_id')
@@ -770,6 +818,16 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
         if not student and customer_number:
             student, is_matched = match_lead_by_phone(customer_number)
 
+        # Hardening: changing a lead's pipeline status through an interaction needs owner, working
+        # access (open task) or manager/admin. Checked before anything is written. Logging a call
+        # or note without a status change is unchanged.
+        raw_pipeline_status_check = request.data.get('pipeline_status')
+        wants_status_change = bool(str(raw_pipeline_status_check).strip()) if raw_pipeline_status_check is not None else False
+        if student is not None and wants_status_change:
+            denied = self._deny_unless_can_work_on(student)
+            if denied is not None:
+                return denied
+
         # Smartflo: the phone's copy of a call to/from the salesperson's own Smartflo number is kept but
         # marked MOBILE_DUPLICATE (the webhook logs the real call). Unchanged unless SMARTFLO_ENABLED.
         from telephony.guards import mobile_call_provider
@@ -832,6 +890,12 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
 
     def update(self, request, *args, **kwargs):
         instance = self.get_object()
+
+        raw_pipeline_status_check = request.data.get('pipeline_status')
+        if raw_pipeline_status_check is not None and str(raw_pipeline_status_check).strip() and instance.student:
+            denied = self._deny_unless_can_work_on(instance.student)
+            if denied is not None:
+                return denied
 
         is_already_connected_with_recording = (
             (instance.call_status or '').upper() == 'CONNECTED'
@@ -1718,10 +1782,102 @@ class TaskViewSet(viewsets.ModelViewSet):
     serializer_class = TaskSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    # --- "Also transfer lead ownership to the task assignee" (body: transfer_ownership, dry_run) ---
+
+    def _transfer_flags(self, request):
+        from .services.ownership import parse_bool
+        return parse_bool(request.data.get('transfer_ownership')), parse_bool(request.data.get('dry_run'))
+
+    def _guard_task_assignment(self, student, assignee):
+        """
+        A task on someone else's lead gives its assignee working access to that lead. So a non-manager may only
+        put a task for ANOTHER sales user on a lead they own; tasks for themselves are always allowed (a user's
+        own tasks never grant access, see crm.utils.working_access_lead_ids).
+        """
+        from rest_framework.exceptions import PermissionDenied
+        from .utils import check_is_sales_manager, SALES_SIDE_ROLES
+        user = self.request.user
+        if student is None or assignee is None or assignee.id == user.id or check_is_sales_manager(user):
+            return
+        if getattr(assignee, 'role', '') not in SALES_SIDE_ROLES:
+            return
+        if student.assigned_to_id != user.id:
+            raise PermissionDenied('You can only assign tasks to other executives on leads you own.')
+
+    def _transfer_preview_response(self, request, student, assignee):
+        from .services.ownership import plan_transfer, preview_payload
+        if student is None or assignee is None:
+            return Response({'error': 'A lead and an assignee are required to transfer ownership.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        return Response({'dry_run': True, 'transfer_preview': preview_payload(plan_transfer([(student, assignee)]))})
+
+    def create(self, request, *args, **kwargs):
+        transfer, dry_run = self._transfer_flags(request)
+        if transfer:
+            from .utils import can_transfer_lead_ownership
+            if not can_transfer_lead_ownership(request.user):
+                return Response({'error': 'Only managers, admins and superadmins can transfer lead ownership.'},
+                                status=status.HTTP_403_FORBIDDEN)
+        if dry_run:
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            student = serializer.validated_data.get('student')
+            assignee = serializer.validated_data.get('assigned_to')
+            self._guard_task_assignment(student, assignee)
+            return self._transfer_preview_response(request, student, assignee)
+        self._transfer_requested = transfer
+        from .services.ownership import OwnershipTransferError
+        try:
+            return super().create(request, *args, **kwargs)
+        except OwnershipTransferError:
+            return Response({'error': 'Lead ownership transfer failed. Nothing was saved.'},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    def update(self, request, *args, **kwargs):
+        transfer, dry_run = self._transfer_flags(request)
+        if transfer:
+            from .utils import can_transfer_lead_ownership
+            if not can_transfer_lead_ownership(request.user):
+                return Response({'error': 'Only managers, admins and superadmins can transfer lead ownership.'},
+                                status=status.HTTP_403_FORBIDDEN)
+        if dry_run:
+            instance = self.get_object()
+            serializer = self.get_serializer(instance, data=request.data, partial=kwargs.get('partial', False))
+            serializer.is_valid(raise_exception=True)
+            student = serializer.validated_data.get('student', instance.student)
+            assignee = serializer.validated_data.get('assigned_to', instance.assigned_to)
+            self._guard_task_assignment(student, assignee)
+            return self._transfer_preview_response(request, student, assignee)
+        self._transfer_requested = transfer
+        from .services.ownership import OwnershipTransferError
+        try:
+            return super().update(request, *args, **kwargs)
+        except OwnershipTransferError:
+            return Response({'error': 'Lead ownership transfer failed. Nothing was saved.'},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    def _save_with_optional_transfer(self, serializer, **save_kwargs):
+        from .services.ownership import apply_transfer
+        with transaction.atomic():
+            task = serializer.save(**save_kwargs)
+            if getattr(self, '_transfer_requested', False) and task.student_id and task.assigned_to_id:
+                result = apply_transfer([(task.student, task.assigned_to)], changed_by=self.request.user, crm_task=task)
+                self._transfer_result = result
+        return task
+
     def perform_create(self, serializer):
         # Records the creator for "Task due: <title> (from <name>)". source stays null (= ASSIGNED)
         user = self.request.user
-        serializer.save(created_by=user if user.is_authenticated else None)
+        self._guard_task_assignment(serializer.validated_data.get('student'), serializer.validated_data.get('assigned_to'))
+        self._save_with_optional_transfer(serializer, created_by=user if user.is_authenticated else None)
+
+    def perform_update(self, serializer):
+        if 'student' in serializer.validated_data or 'assigned_to' in serializer.validated_data:
+            self._guard_task_assignment(
+                serializer.validated_data.get('student', serializer.instance.student),
+                serializer.validated_data.get('assigned_to', serializer.instance.assigned_to),
+            )
+        self._save_with_optional_transfer(serializer)
 
     def get_queryset(self):
         from django.db.models import Q
@@ -2492,7 +2648,9 @@ class BulkAssignLeadsView(APIView):
                 role__in=['SALES', 'SALES_HEAD', 'SALES_MANAGER', 'SALES_LEAD', 'MANAGER', 'BDE']
             )
             students = Student.objects.filter(id__in=lead_ids).exclude(lead_status__iexact='DUPLICATE')
-            updated = students.update(assigned_to=sales_user)
+            # queryset.update() skips signals: logs every owner change and notifies new / old owners after commit
+            from .services.ownership import bulk_assign_with_log
+            updated = bulk_assign_with_log(students, sales_user, user)
             return Response({'message': f'Successfully assigned {updated} leads to {sales_user.username}'})
         except User.DoesNotExist:
             return Response({'error': 'Sales user not found'}, status=status.HTTP_404_NOT_FOUND)
@@ -2799,6 +2957,13 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
         if not check_is_sales_manager(user):
             return Response({'error': 'You do not have permission to create tasks.'}, status=status.HTTP_403_FORBIDDEN)
 
+        from .services.ownership import parse_bool
+        transfer_ownership = parse_bool(request.data.get('transfer_ownership'))
+        dry_run = parse_bool(request.data.get('dry_run'))
+        from .utils import can_transfer_lead_ownership
+        if transfer_ownership and not can_transfer_lead_ownership(user):
+            return Response({'error': 'Only managers, admins and superadmins can transfer lead ownership.'}, status=status.HTTP_403_FORBIDDEN)
+
         title = str(request.data.get('title', '')).strip()
         assigned_to_ids = request.data.get('assigned_to_ids')
         if not assigned_to_ids:
@@ -2850,7 +3015,7 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
                         return Response({'error': f'You can only assign tasks to executives within your team ({bde.get_full_name() or bde.username} is outside your team).'}, status=status.HTTP_403_FORBIDDEN)
 
         unique_lead_ids = list(dict.fromkeys(lead_ids))
-        leads = list(Student.objects.filter(id__in=unique_lead_ids))
+        leads = list(Student.objects.filter(id__in=unique_lead_ids).select_related('assigned_to'))
         if not leads:
             return Response({'error': 'No valid leads found from the selected IDs.'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -2862,6 +3027,19 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
             invalid_scope = [l for l in ordered_leads if getattr(l, 'sales_section', '') not in [user_section, 'BOTH']]
             if invalid_scope:
                 return Response({'error': f"{len(invalid_scope)} lead(s) are outside your assigned section ({user_section})."}, status=status.HTTP_403_FORBIDDEN)
+
+        distribution = self._distribute_leads(ordered_leads, bde_users)
+
+        if dry_run:
+            # Preview for the confirmation dialog: nothing is created
+            from .services.ownership import plan_transfer, preview_payload
+            preview = preview_payload(plan_transfer(distribution)) if transfer_ownership else None
+            return Response({
+                'dry_run': True,
+                'total_leads': len(ordered_leads),
+                'transfer_ownership': transfer_ownership,
+                'transfer_preview': preview,
+            }, status=status.HTTP_200_OK)
 
         # Idempotency / duplicate submission safeguard:
         from datetime import timedelta
@@ -2880,45 +3058,62 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
                 serializer = LeadTaskDetailSerializer(recent_duplicate, context={'request': request})
                 return Response(serializer.data, status=status.HTTP_200_OK)
 
-        # Multiple BDE Workload Distribution:
-        # Deterministic approximately equal distribution across selected BDE executives
-        # e.g. 100 leads across 3 BDEs: 34, 33, 33
+        from .services.ownership import apply_transfer, OwnershipTransferError
+        try:
+            with transaction.atomic():
+                task = LeadTask.objects.create(
+                    title=title,
+                    assigned_to=bde_users[0] if bde_users else None,
+                    created_by=user,
+                    status='PENDING'
+                )
+                task.assigned_bdes.set(bde_users)
+
+                task_items = [LeadTaskItem(task=task, lead=lead, assigned_to=bde) for lead, bde in distribution]
+                LeadTaskItem.objects.bulk_create(task_items)
+
+                bde_names = ", ".join([u.get_full_name() or u.username for u in bde_users])
+                LeadTaskAssignmentHistory.objects.create(
+                    task=task,
+                    previous_assignee=None,
+                    new_assignee=bde_users[0],
+                    reassigned_by=user,
+                    notes=f"Task created with {len(ordered_leads)} leads distributed across {len(bde_users)} BDE(s): {bde_names}."
+                )
+
+                transfer_result = None
+                if transfer_ownership:
+                    # Each lead goes to ITS OWN worker; all leads move or none do (and then no task is created)
+                    transfer_result = apply_transfer(distribution, changed_by=user, task=task)
+        except OwnershipTransferError:
+            return Response({'error': 'Lead ownership transfer failed. Nothing was saved.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        serializer = LeadTaskDetailSerializer(task, context={'request': request})
+        data = dict(serializer.data)
+        if transfer_result is not None:
+            data['transfer_result'] = transfer_result
+        return Response(data, status=status.HTTP_201_CREATED)
+
+    @staticmethod
+    def _distribute_leads(ordered_leads, bde_users):
+        """
+        Multiple BDE Workload Distribution: deterministic approximately equal split, in order
+        (e.g. 100 leads across 3 BDEs: 34, 33, 33). Returns [(lead, bde)].
+        """
+        if not bde_users:
+            return []
         num_leads = len(ordered_leads)
         num_bdes = len(bde_users)
         base = num_leads // num_bdes
         remainder = num_leads % num_bdes
-
-        with transaction.atomic():
-            task = LeadTask.objects.create(
-                title=title,
-                assigned_to=bde_users[0] if bde_users else None,
-                created_by=user,
-                status='PENDING'
-            )
-            task.assigned_bdes.set(bde_users)
-
-            task_items = []
-            start_idx = 0
-            for i, bde in enumerate(bde_users):
-                count = base + (1 if i < remainder else 0)
-                chunk = ordered_leads[start_idx:start_idx + count]
-                for lead in chunk:
-                    task_items.append(LeadTaskItem(task=task, lead=lead, assigned_to=bde))
-                start_idx += count
-
-            LeadTaskItem.objects.bulk_create(task_items)
-
-            bde_names = ", ".join([u.get_full_name() or u.username for u in bde_users])
-            LeadTaskAssignmentHistory.objects.create(
-                task=task,
-                previous_assignee=None,
-                new_assignee=bde_users[0],
-                reassigned_by=user,
-                notes=f"Task created with {len(ordered_leads)} leads distributed across {len(bde_users)} BDE(s): {bde_names}."
-            )
-
-        serializer = LeadTaskDetailSerializer(task, context={'request': request})
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        pairs = []
+        start_idx = 0
+        for i, bde in enumerate(bde_users):
+            count = base + (1 if i < remainder else 0)
+            for lead in ordered_leads[start_idx:start_idx + count]:
+                pairs.append((lead, bde))
+            start_idx += count
+        return pairs
 
     @action(detail=True, methods=['post'], url_path='reassign')
     def reassign(self, request, pk=None):
@@ -2927,6 +3122,13 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
         from .utils import check_is_sales_manager
         if not check_is_sales_manager(user):
             return Response({'error': 'Only team leads and managers can reassign tasks.'}, status=status.HTTP_403_FORBIDDEN)
+
+        from .services.ownership import parse_bool, plan_transfer, preview_payload, apply_transfer, OwnershipTransferError
+        from .utils import can_transfer_lead_ownership
+        transfer_ownership = parse_bool(request.data.get('transfer_ownership'))
+        dry_run = parse_bool(request.data.get('dry_run'))
+        if transfer_ownership and not can_transfer_lead_ownership(user):
+            return Response({'error': 'Only managers, admins and superadmins can transfer lead ownership.'}, status=status.HTTP_403_FORBIDDEN)
 
         new_assignee_id = request.data.get('new_assignee_id')
         lead_id = request.data.get('lead_id')
@@ -2953,46 +3155,79 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
                 if new_assignee.id not in team_user_ids:
                     return Response({'error': 'You can only reassign tasks to executives within your team.'}, status=status.HTTP_403_FORBIDDEN)
 
-        with transaction.atomic():
-            new_name = new_assignee.get_full_name() or new_assignee.username
-            if lead_id:
-                try:
-                    item = task.items.get(lead_id=lead_id)
-                except LeadTaskItem.DoesNotExist:
-                    return Response({'error': 'Lead item not found in this task.'}, status=status.HTTP_404_NOT_FOUND)
-                old_assignee = item.assigned_to or task.assigned_to
-                if old_assignee and old_assignee.id == new_assignee.id:
-                    return Response({'error': 'Lead is already assigned to this executive.'}, status=status.HTTP_400_BAD_REQUEST)
-                item.assigned_to = new_assignee
-                item.save(update_fields=['assigned_to', 'updated_at'])
-                task.assigned_bdes.add(new_assignee)
-                old_name = old_assignee.get_full_name() or old_assignee.username if old_assignee else 'Unassigned'
-                lead_title = f"{item.lead.first_name or ''} {item.lead.last_name or ''}".strip() or item.lead.crm_student_id
-                LeadTaskAssignmentHistory.objects.create(
-                    task=task,
-                    item=item,
-                    previous_assignee=old_assignee,
-                    new_assignee=new_assignee,
-                    reassigned_by=user,
-                    notes=notes or f"Lead {lead_title} reassigned from {old_name} to {new_name}"
-                )
-            else:
-                old_assignee = task.assigned_to
-                task.assigned_to = new_assignee
-                task.save(update_fields=['assigned_to', 'updated_at'])
-                task.assigned_bdes.add(new_assignee)
-                task.items.update(assigned_to=new_assignee)
-                old_name = old_assignee.get_full_name() or old_assignee.username if old_assignee else 'Unassigned'
-                LeadTaskAssignmentHistory.objects.create(
-                    task=task,
-                    previous_assignee=old_assignee,
-                    new_assignee=new_assignee,
-                    reassigned_by=user,
-                    notes=notes or f"Entire task reassigned from {old_name} to {new_name}"
-                )
+        # Leads whose owner would move with the "transfer ownership" box: the reassigned lead, or for a
+        # whole-task reassign every lead whose item is still open (completed work is not handed over).
+        if lead_id:
+            transfer_items = list(task.items.filter(lead_id=lead_id).select_related('lead', 'lead__assigned_to'))
+        else:
+            transfer_items = list(task.items.filter(is_completed=False).select_related('lead', 'lead__assigned_to'))
+        transfer_pairs = [(item.lead, new_assignee) for item in transfer_items]
+
+        if dry_run:
+            if lead_id and not transfer_items:
+                return Response({'error': 'Lead item not found in this task.'}, status=status.HTTP_404_NOT_FOUND)
+            return Response({
+                'dry_run': True,
+                'transfer_ownership': transfer_ownership,
+                'transfer_preview': preview_payload(plan_transfer(transfer_pairs)) if transfer_ownership else None,
+            })
+
+        transfer_result = None
+        try:
+            with transaction.atomic():
+                response = self._apply_reassign(task, user, new_assignee, lead_id, notes)
+                if response is not None:
+                    return response
+                if transfer_ownership:
+                    transfer_result = apply_transfer(transfer_pairs, changed_by=user, task=task)
+        except OwnershipTransferError:
+            return Response({'error': 'Lead ownership transfer failed. Nothing was saved.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         serializer = LeadTaskDetailSerializer(task, context={'request': request})
-        return Response(serializer.data)
+        data = dict(serializer.data)
+        if transfer_result is not None:
+            data['transfer_result'] = transfer_result
+        return Response(data)
+
+    def _apply_reassign(self, task, user, new_assignee, lead_id, notes):
+        """The task/item reassignment itself (inside the caller's transaction). Returns an error Response or None."""
+        new_name = new_assignee.get_full_name() or new_assignee.username
+        if lead_id:
+            try:
+                item = task.items.get(lead_id=lead_id)
+            except LeadTaskItem.DoesNotExist:
+                return Response({'error': 'Lead item not found in this task.'}, status=status.HTTP_404_NOT_FOUND)
+            old_assignee = item.assigned_to or task.assigned_to
+            if old_assignee and old_assignee.id == new_assignee.id:
+                return Response({'error': 'Lead is already assigned to this executive.'}, status=status.HTTP_400_BAD_REQUEST)
+            item.assigned_to = new_assignee
+            item.save(update_fields=['assigned_to', 'updated_at'])
+            task.assigned_bdes.add(new_assignee)
+            old_name = old_assignee.get_full_name() or old_assignee.username if old_assignee else 'Unassigned'
+            lead_title = f"{item.lead.first_name or ''} {item.lead.last_name or ''}".strip() or item.lead.crm_student_id
+            LeadTaskAssignmentHistory.objects.create(
+                task=task,
+                item=item,
+                previous_assignee=old_assignee,
+                new_assignee=new_assignee,
+                reassigned_by=user,
+                notes=notes or f"Lead {lead_title} reassigned from {old_name} to {new_name}"
+            )
+        else:
+            old_assignee = task.assigned_to
+            task.assigned_to = new_assignee
+            task.save(update_fields=['assigned_to', 'updated_at'])
+            task.assigned_bdes.add(new_assignee)
+            task.items.update(assigned_to=new_assignee)
+            old_name = old_assignee.get_full_name() or old_assignee.username if old_assignee else 'Unassigned'
+            LeadTaskAssignmentHistory.objects.create(
+                task=task,
+                previous_assignee=old_assignee,
+                new_assignee=new_assignee,
+                reassigned_by=user,
+                notes=notes or f"Entire task reassigned from {old_name} to {new_name}"
+            )
+        return None
 
     @action(detail=True, methods=['post'], url_path='update-lead')
     def update_lead(self, request, pk=None):

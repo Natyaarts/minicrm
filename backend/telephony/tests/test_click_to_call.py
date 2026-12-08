@@ -1,7 +1,9 @@
+import datetime
 from unittest import mock
 
 from django.core.exceptions import ValidationError
 from django.test import override_settings
+from django.utils import timezone
 
 from crm.models import LeadInteraction
 from telephony.models import SmartfloAuthToken, SmartfloCall, TelephonyAgent
@@ -98,6 +100,27 @@ class ClickToCallTests(TelephonyTestCase):
         resp, _ = self.post(self.sales, self.lead.pk, fake_response(401, {}))
         self.assertEqual(resp.status_code, 502)
         self.assertEqual(resp.data['code'], 'auth')
+
+    def _answered_call_updated(self, minutes_ago):
+        self.assertEqual(self.start_click_to_call(ref_id='A')[0].status_code, 202)
+        when = timezone.now() - datetime.timedelta(minutes=minutes_ago)
+        # .update() skips auto_now, so updated_at keeps the value set here
+        SmartfloCall.objects.filter(ref_id='A').update(status=SmartfloCall.ANSWERED, created_at=when, updated_at=when)
+
+    def test_stale_answered_call_does_not_block(self):
+        self._answered_call_updated(46)
+        self.assertEqual(self.start_click_to_call(ref_id='B')[0].status_code, 202)
+
+    def test_fresh_answered_call_blocks(self):
+        self._answered_call_updated(10)
+        resp, req = self.start_click_to_call(ref_id='B')
+        self.assertEqual(resp.status_code, 409)
+        req.assert_not_called()
+
+    @override_settings(SMARTFLO_ACTIVE_ANSWERED_MINUTES='5')
+    def test_answered_busy_window_is_configurable(self):
+        self._answered_call_updated(10)
+        self.assertEqual(self.start_click_to_call(ref_id='B')[0].status_code, 202)
 
     def test_failed_call_does_not_block_next_call(self):
         self.post(self.sales, self.lead.pk, fake_response(400, {'success': False, 'message': 'Originate failed'}))

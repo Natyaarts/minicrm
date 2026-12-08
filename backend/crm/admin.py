@@ -40,3 +40,21 @@ class WebhookLogAdmin(admin.ModelAdmin):
     list_display = ('endpoint', 'status', 'timestamp')
     list_filter = ('status', 'endpoint')
     readonly_fields = ('timestamp',)
+
+
+from .models import LeadOwnershipLog
+
+
+@admin.register(LeadOwnershipLog)
+class LeadOwnershipLogAdmin(admin.ModelAdmin):
+    """Read-only history of lead owner changes."""
+    list_display = ('lead', 'old_owner', 'new_owner', 'changed_by', 'source', 'task', 'crm_task', 'timestamp')
+    list_filter = ('source', 'timestamp')
+    search_fields = ('lead__first_name', 'lead__last_name', 'lead__crm_student_id')
+    raw_id_fields = ('lead', 'old_owner', 'new_owner', 'changed_by', 'task', 'crm_task')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

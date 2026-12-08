@@ -69,6 +69,28 @@ class PayloadTests(SimpleTestCase):
         agent_missed = parse_payload({'call_status': 'Missed', 'hangup_cause': 'Missed by agent'})
         self.assertEqual(status_from_event(agent_missed, 'OUTBOUND'), ('AGENT_MISSED', False))
 
+    def test_hangup_event_is_always_final(self):
+        bare = parse_payload({'event': 'hangup', 'ref_id': 'R1'})  # no billsec, call_status or end_stamp
+        self.assertEqual(status_from_event(bare, 'OUTBOUND', current_status='ANSWERED'), ('COMPLETED', True))
+        self.assertEqual(status_from_event(bare, 'OUTBOUND', current_status='INITIATED'), ('CUSTOMER_MISSED', False))
+        self.assertEqual(status_from_event(bare, 'INBOUND', current_status='INITIATED'), ('MISSED', True))
+        self.assertEqual(status_from_event(bare, None), ('MISSED', True))  # direction unknown
+        talked = parse_payload({'event': 'hangup', 'ref_id': 'R1', 'billsec': '7'})
+        self.assertEqual(status_from_event(talked, 'OUTBOUND', current_status='INITIATED'), ('COMPLETED', True))
+        by_status = parse_payload({'event': 'hangup', 'ref_id': 'R1', 'call_status': 'Answered'})
+        self.assertEqual(status_from_event(by_status, 'OUTBOUND', current_status='INITIATED'), ('COMPLETED', True))
+        agent_missed = parse_payload({'event': 'hangup', 'ref_id': 'R1', 'missed_agents': '0501234001'})
+        self.assertEqual(status_from_event(agent_missed, 'OUTBOUND', current_status='INITIATED'),
+                         ('AGENT_MISSED', False))
+
+    def test_non_hangup_events_unchanged(self):
+        ringing = parse_payload({'event': 'dialed_on_agent', 'ref_id': 'R1'})
+        self.assertEqual(status_from_event(ringing, 'OUTBOUND', current_status='INITIATED'), ('INITIATED', True))
+        leg = parse_payload({'event': 'agent_answered', 'ref_id': 'R1'})
+        self.assertEqual(status_from_event(leg, 'OUTBOUND', current_status='INITIATED'), (None, True))
+        no_event = parse_payload({'ref_id': 'R1'})  # no event and nothing to go on: still no status
+        self.assertEqual(status_from_event(no_event, 'OUTBOUND', current_status='ANSWERED'), (None, False))
+
     def test_epoch_timestamps(self):
         ev = parse_payload({'start_stamp': '1764583200'})
         self.assertEqual(ev.start_at.timestamp(), 1764583200)
