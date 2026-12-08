@@ -210,6 +210,41 @@ export default function LeadTasksManagement({ onLeadClick }) {
         }
     };
 
+    // "Transfer ownership to task BDE(s)": every OPEN lead of the task moves to its own BDE (the task assignee
+    // never changes). Dry run first for the breakdown, then apply on confirm. The backend applies the skip rules,
+    // the team limits and the 500-lead cap.
+    const [transferringOwnership, setTransferringOwnership] = useState(false);
+
+    const handleTransferOwnershipToBdes = async () => {
+        if (!selectedTask || transferringOwnership) return;
+        const taskId = selectedTask.id;
+        const url = `/crm/lead-tasks/${taskId}/transfer-ownership/`;
+        setTransferringOwnership(true);
+        try {
+            const dry = await api.post(url, { dry_run: true });
+            const preview = dry.data?.transfer_preview || {};
+            const summary = (preview.lines || [preview.message || 'No leads will change owner.']).join('\n');
+            if (!preview.total) {
+                window.alert(summary);
+                return;
+            }
+            if (!window.confirm(`${summary}\n\nContinue?`)) return;
+            const res = await api.post(url, {});
+            const result = res.data?.transfer_result;
+            showToast(result?.total
+                ? `${result.total} lead(s) moved to their task BDE(s)`
+                : 'No leads changed owner');
+            // Refresh the popup (Original Lead Owner) and the list
+            await fetchTaskDetails(taskId);
+            fetchTasks();
+        } catch (err) {
+            console.error('Error transferring lead ownership:', err);
+            showToast(err.response?.data?.error || 'Failed to transfer lead ownership', 'error');
+        } finally {
+            setTransferringOwnership(false);
+        }
+    };
+
     // Individual Lead Reassignment
     const handleOpenLeadReassignModal = (item, e) => {
         if (e) e.stopPropagation();
@@ -742,6 +777,17 @@ export default function LeadTasksManagement({ onLeadClick }) {
                                 </div>
                             </div>
                             <div className="flex items-center gap-2">
+                                {canTransferOwnership && (
+                                    <button
+                                        onClick={handleTransferOwnershipToBdes}
+                                        disabled={transferringOwnership}
+                                        title="Move every open lead of this task to its BDE. The task assignee does not change."
+                                        className="px-3 py-1.5 bg-white border border-indigo-200 hover:bg-indigo-50 text-indigo-700 rounded-lg text-xs font-semibold shadow-sm flex items-center gap-1.5 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+                                    >
+                                        {transferringOwnership ? <RefreshCw size={13} className="animate-spin" /> : <Users size={13} />}
+                                        Transfer ownership to task BDE(s)
+                                    </button>
+                                )}
                                 {canManageTasks && (
                                     <button
                                         onClick={() => handleOpenReassignModal(selectedTask)}

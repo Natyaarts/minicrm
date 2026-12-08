@@ -389,12 +389,16 @@ class LeadOwnershipLog(models.Model):
     SOURCE_EDIT_FORM = 'edit_form'
     SOURCE_ADMIN = 'admin'
     SOURCE_OTHER = 'other'
+    SOURCE_BULK_TASK_TRANSFER = 'bulk_task_transfer'
+    SOURCE_BULK_UNDO = 'bulk_undo'
     SOURCE_CHOICES = (
         (SOURCE_TASK_TRANSFER, 'Task ownership transfer'),
         (SOURCE_BULK_ASSIGN, 'Bulk assign'),
         (SOURCE_EDIT_FORM, 'Lead edit form'),
         (SOURCE_ADMIN, 'Django admin'),
         (SOURCE_OTHER, 'Other'),
+        (SOURCE_BULK_TASK_TRANSFER, 'Bulk transfer to open-task workers'),
+        (SOURCE_BULK_UNDO, 'Undo of a bulk transfer'),
     )
 
     lead = models.ForeignKey(Student, on_delete=models.CASCADE, related_name='ownership_logs')
@@ -405,6 +409,8 @@ class LeadOwnershipLog(models.Model):
     # The bulk task (LeadTask) or the single follow-up task (Task) that caused a task_transfer
     task = models.ForeignKey(LeadTask, on_delete=models.SET_NULL, null=True, blank=True, related_name='ownership_logs')
     crm_task = models.ForeignKey(Task, on_delete=models.SET_NULL, null=True, blank=True, related_name='ownership_logs')
+    # One id per bulk run (popup button or transfer_task_ownership command); used by --undo
+    batch_id = models.UUIDField(null=True, blank=True, db_index=True)
     timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:

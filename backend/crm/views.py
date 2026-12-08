@@ -3155,16 +3155,17 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
                 if new_assignee.id not in team_user_ids:
                     return Response({'error': 'You can only reassign tasks to executives within your team.'}, status=status.HTTP_403_FORBIDDEN)
 
-        # Leads whose owner would move with the "transfer ownership" box: the reassigned lead, or for a
-        # whole-task reassign every lead whose item is still open (completed work is not handed over).
+        # Leads whose owner would move with the "transfer ownership" box: only OPEN items (completed work is
+        # not handed over): the reassigned lead if its item is still open, or for a whole-task reassign every
+        # lead whose item is still open.
+        open_items = task.items.filter(is_completed=False)
         if lead_id:
-            transfer_items = list(task.items.filter(lead_id=lead_id).select_related('lead', 'lead__assigned_to'))
-        else:
-            transfer_items = list(task.items.filter(is_completed=False).select_related('lead', 'lead__assigned_to'))
+            open_items = open_items.filter(lead_id=lead_id)
+        transfer_items = list(open_items.select_related('lead', 'lead__assigned_to'))
         transfer_pairs = [(item.lead, new_assignee) for item in transfer_items]
 
         if dry_run:
-            if lead_id and not transfer_items:
+            if lead_id and not task.items.filter(lead_id=lead_id).exists():
                 return Response({'error': 'Lead item not found in this task.'}, status=status.HTTP_404_NOT_FOUND)
             return Response({
                 'dry_run': True,
@@ -3218,7 +3219,8 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
             task.assigned_to = new_assignee
             task.save(update_fields=['assigned_to', 'updated_at'])
             task.assigned_bdes.add(new_assignee)
-            task.items.update(assigned_to=new_assignee)
+            # Only open items change worker: completed items keep the BDE who did them
+            task.items.filter(is_completed=False).update(assigned_to=new_assignee)
             old_name = old_assignee.get_full_name() or old_assignee.username if old_assignee else 'Unassigned'
             LeadTaskAssignmentHistory.objects.create(
                 task=task,
@@ -3228,6 +3230,77 @@ class LeadTaskViewSet(viewsets.ModelViewSet):
                 notes=notes or f"Entire task reassigned from {old_name} to {new_name}"
             )
         return None
+
+    TRANSFER_OWNERSHIP_CAP = 500
+
+    @action(detail=True, methods=['post'], url_path='transfer-ownership')
+    def transfer_ownership(self, request, pk=None):
+        """
+        "Transfer ownership to task BDE(s)": every OPEN lead of this task moves to its own worker
+        (item.assigned_to, else task.assigned_to), with the skip / conflict rules of collect_open_task_pairs.
+        Body: dry_run (breakdown only). The task assignee never changes. Converted leads are never included here.
+        Capped at TRANSFER_OWNERSHIP_CAP open leads: larger tasks go through the transfer_task_ownership command.
+        """
+        from .services.ownership import (
+            parse_bool, collect_open_task_pairs, plan_transfer, preview_payload, apply_transfer,
+            new_batch_id, OwnershipTransferError, SOURCE_BULK_TASK_TRANSFER,
+        )
+        from .utils import can_transfer_lead_ownership
+        if not can_transfer_lead_ownership(request.user):
+            return Response({'error': 'Only managers, admins and superadmins can transfer lead ownership.'},
+                            status=status.HTTP_403_FORBIDDEN)
+        task = self.get_object()  # scoped by get_queryset()
+        dry_run = parse_bool(request.data.get('dry_run'))
+
+        open_count = task.items.filter(is_completed=False).count()
+        if open_count > self.TRANSFER_OWNERSHIP_CAP:
+            return Response({
+                'error': (f'This task has {open_count} open leads; the popup can transfer at most '
+                          f'{self.TRANSFER_OWNERSHIP_CAP}. Ask an admin to run: python manage.py '
+                          f'transfer_task_ownership --task {task.id} --as-user <id> (add --apply to execute).'),
+                'open_leads': open_count,
+                'cap': self.TRANSFER_OWNERSHIP_CAP,
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        collected = collect_open_task_pairs(lead_task_ids=[task.id], scope_user=request.user)
+        assignee_name = (task.assigned_to.get_full_name() or task.assigned_to.username) if task.assigned_to else None
+        assignee_line = f"Task assignee stays {assignee_name}." if assignee_name else 'Task assignee does not change.'
+
+        def with_assignee(payload):
+            payload['lines'] = payload['lines'] + [assignee_line]
+            payload['message'] = ' '.join(payload['lines'])
+            payload['skipped_conflict_leads'] = collected['skipped']['conflicts'][:50]
+            return payload
+
+        if dry_run:
+            return Response({
+                'dry_run': True,
+                'transfer_preview': with_assignee(preview_payload(plan_transfer(collected['pairs']), collected)),
+            })
+
+        batch_id = new_batch_id()
+        moves = []
+        try:
+            applied = apply_transfer(collected['pairs'], changed_by=request.user,
+                                     source=SOURCE_BULK_TASK_TRANSFER, batch_id=batch_id, moves_out=moves)
+        except OwnershipTransferError:
+            return Response({'error': 'Lead ownership transfer failed. Nothing was saved.'},
+                            status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        # Same breakdown as the dry run, built from what actually moved plus the selection's skip counters
+        moved_plan = {'moves': moves, 'skipped_already_owned': applied['skipped_already_owned'],
+                      'skipped_duplicate': applied['skipped_duplicate'], 'skipped_no_worker': 0}
+        result = preview_payload(moved_plan, collected)
+        if result['total']:
+            result['lines'][0] = result['lines'][0].replace(' will move:', ' moved:', 1)
+        else:
+            result['lines'][0] = 'No leads changed owner.'
+        result = with_assignee(result)
+        result['batch_id'] = applied['batch_id']
+        # Re-read: get_object()'s prefetched items still hold the old lead owners
+        task = self.get_queryset().get(pk=task.pk)
+        data = dict(LeadTaskDetailSerializer(task, context={'request': request}).data)
+        data['transfer_result'] = result
+        return Response(data)
 
     @action(detail=True, methods=['post'], url_path='update-lead')
     def update_lead(self, request, pk=None):
