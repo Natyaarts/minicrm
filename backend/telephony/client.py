@@ -36,6 +36,14 @@ class SmartfloError(Exception):
         self.http_status = http_status
 
 
+class SmartfloCallPending(Exception):
+    """click_to_call: Smartflo's reply timed out after the request was sent. It usually still places the call."""
+
+
+# click_to_call only: 5s to connect, 45s for Smartflo's reply (it rings the agent before it answers)
+CLICK_TO_CALL_TIMEOUT = (5, 45)
+
+
 def _setting(name, default=None):
     return getattr(settings, name, default)
 
@@ -105,8 +113,9 @@ def _json(resp):
         return {}
 
 
-def _request(method, path, *, json_body=None, params=None):
-    """One retry after a 401 when login credentials are used (token may have expired early)."""
+def _request(method, path, *, json_body=None, params=None, timeout=None, read_timeout_pending=False):
+    """One retry after a 401 when login credentials are used (token may have expired early).
+    read_timeout_pending: a read timeout raises SmartfloCallPending instead of SmartfloError (never retried)."""
     can_refresh = not (_setting('SMARTFLO_API_TOKEN') or '').strip()
     for attempt in range(2):
         token = get_token(force_refresh=attempt > 0)
@@ -115,8 +124,10 @@ def _request(method, path, *, json_body=None, params=None):
             headers['Content-Type'] = 'application/json'
         try:
             resp = requests.request(method, f'{base_url()}{path}', json=json_body, params=params,
-                                    headers=headers, timeout=_timeout())
+                                    headers=headers, timeout=timeout or _timeout())
         except requests.RequestException as exc:
+            if read_timeout_pending and isinstance(exc, requests.exceptions.ReadTimeout):
+                raise SmartfloCallPending(str(exc))
             raise SmartfloError('network', f'Could not reach Smartflo: {exc}')
         if resp.status_code == 401 and can_refresh and attempt == 0:
             continue
@@ -139,7 +150,8 @@ def _raise_for_response(resp, data):
 
 
 def click_to_call(*, agent_number, destination_number, caller_id, custom_identifier=None, call_timeout=None):
-    """Returns the Smartflo ref_id. Raises SmartfloError. The call itself is asynchronous (webhooks follow)."""
+    """Returns the Smartflo ref_id. Raises SmartfloError, or SmartfloCallPending when Smartflo's reply times out.
+    The call itself is asynchronous (webhooks follow)."""
     body = {
         'agent_number': agent_number,
         'destination_number': destination_number,
@@ -150,7 +162,8 @@ def click_to_call(*, agent_number, destination_number, caller_id, custom_identif
         body['custom_identifier'] = custom_identifier
     if call_timeout:
         body['call_timeout'] = int(call_timeout)
-    resp = _request('POST', '/v1/click_to_call', json_body=body)
+    resp = _request('POST', '/v1/click_to_call', json_body=body,
+                    timeout=CLICK_TO_CALL_TIMEOUT, read_timeout_pending=True)
     data = _json(resp)
     success = data.get('success') in (True, 'true', 'True', 1, '1')
     if resp.status_code == 200 and success:

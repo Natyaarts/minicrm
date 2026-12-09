@@ -76,8 +76,13 @@ export default function SmartfloCallButton({
     }
     setBusy(true);
     try {
-      await clickToCall(leadId);
-      Alert.alert('Calling via Smartflo', 'Your phone will ring first. Answer it to be connected to the lead.');
+      const res = await clickToCall(leadId);
+      if (res?.data?.status === 'pending') {
+        // Smartflo replied slowly but is placing the call: not an error
+        Alert.alert('Connecting…', 'Please answer your phone.');
+      } else {
+        Alert.alert('Calling via Smartflo', 'Your phone will ring first. Answer it to be connected to the lead.');
+      }
     } catch (err: any) {
       if (err?.response?.status === 409) {
         Alert.alert('Call already in progress', err.response.data?.error

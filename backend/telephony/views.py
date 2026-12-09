@@ -118,6 +118,17 @@ class ClickToCallView(APIView):
                 caller_id=format_for_smartflo(caller_id, fmt),
                 custom_identifier={'crm_call_id': str(call.pk), 'lead_id': str(lead.pk)},
             )
+        except client.SmartfloCallPending as exc:
+            # Smartflo got the request but answered too slowly: the call is usually ringing already. Not a
+            # failure and never retried (a retry would ring the agent twice). The call stays INITIATED and
+            # webhooks match it by custom_identifier.crm_call_id.
+            logger.warning('[smartflo] click_to_call reply timed out for call %s, treating as pending: %s',
+                           call.pk, exc)
+            return Response({
+                'call_id': call.pk,
+                'status': 'pending',
+                'message': 'Call is being connected. Please answer the incoming call.',
+            }, status=status.HTTP_202_ACCEPTED)
         except client.SmartfloError as exc:
             call.status = SmartfloCall.FAILED
             call.error_message = exc.message[:500]
