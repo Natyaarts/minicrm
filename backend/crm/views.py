@@ -834,7 +834,7 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
         telephony_provider = mobile_call_provider(
             request.user, [customer_number, caller_number, receiver_number],
             request.data.get('telephony_provider', 'MOBILE_APP'),
-            direction=call_direction, when=request.data.get('start_time'),
+            direction=call_direction, when=request.data.get('start_time'), duration=dur_int,
         )
 
         # Guaranteed persistence - Call is created FIRST

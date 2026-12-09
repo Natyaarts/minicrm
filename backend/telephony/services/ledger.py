@@ -6,9 +6,14 @@ One SmartfloCall = at most one LeadInteraction, keyed by the existing unique con
 so the existing sales reports (CallAnalyticsView, DashboardStatsView, BDEReportView) count each call once.
 
 Rules:
-- AGENT_MISSED / INITIATED / FAILED: no LeadInteraction (the lead was never dialled / nothing happened yet).
+- INITIATED / FAILED: no LeadInteraction (nothing happened yet).
+- AGENT_MISSED (outbound: the salesperson did not answer their own phone): a MISSED row, 0 sec, author =
+  the salesperson, note AGENT_MISSED_NOTE. A status corrected later updates the same row; rows are never deleted.
+- Outbound CONNECTED only for COMPLETED / ANSWERED, which outbound calls reach only when the customer answered
+  (see services/events.py); call_duration is then the customer's talk time.
 - The audio file is never attached to LeadInteraction (its save() overwrites call_duration with the file
-  length); call_duration is always Smartflo's billsec.
+  length); call_duration is the call's billsec (inbound: Smartflo's billsec; outbound: the customer's talk
+  time, billsec - customer_ring_time).
 - LeadInteraction.date is auto-set on create, so it is reset to the call's start time afterwards.
 - Notes and a lead linked later by the salesperson are never overwritten.
 - Callers must hold a select_for_update lock on the SmartfloCall inside transaction.atomic().
@@ -29,8 +34,11 @@ LEAD_INTERACTION_STATUS = {
     SmartfloCall.ANSWERED: 'CONNECTED',
     SmartfloCall.COMPLETED: 'CONNECTED',
     SmartfloCall.CUSTOMER_MISSED: 'MISSED',
+    SmartfloCall.AGENT_MISSED: 'MISSED',
     SmartfloCall.MISSED: 'MISSED',
 }
+
+AGENT_MISSED_NOTE = 'Salesperson did not answer (Smartflo)'
 
 
 def _agent_enabled(user_id):
@@ -40,22 +48,24 @@ def _agent_enabled(user_id):
 
 
 def _notes(call):
+    if call.status == SmartfloCall.AGENT_MISSED:
+        return AGENT_MISSED_NOTE
     direction = 'outgoing' if call.direction == SmartfloCall.DIRECTION_OUTBOUND else 'incoming'
     label = dict(SmartfloCall.STATUS_CHOICES).get(call.status, call.status)
     return f"Smartflo {direction} call: {label}"
 
 
+def _auto_notes(call):
+    """Every note _notes() can have written for this call's direction."""
+    direction = 'outgoing' if call.direction == SmartfloCall.DIRECTION_OUTBOUND else 'incoming'
+    return {AGENT_MISSED_NOTE} | {f"Smartflo {direction} call: {label}" for _, label in SmartfloCall.STATUS_CHOICES}
+
+
 def sync_interaction(call):
-    """Create/update/remove the LeadInteraction for this call. Returns the LeadInteraction or None."""
+    """Create/update (never delete) the LeadInteraction for this call. Returns the LeadInteraction or None."""
     li_status = LEAD_INTERACTION_STATUS.get(call.status)
 
     if li_status is None:
-        # A heuristic "customer missed" later corrected to AGENT_MISSED: the lead was never dialled.
-        if call.status == SmartfloCall.AGENT_MISSED and call.interaction_id:
-            stale = call.interaction
-            call.interaction = None
-            call.save(update_fields=['interaction', 'updated_at'])
-            stale.delete()
         return None
 
     if not call.agent_id:
@@ -100,6 +110,12 @@ def sync_interaction(call):
         source_name=SOURCE_NAME, source_event_id=key,
         defaults=defaults, create_defaults=create_defaults,
     )
+
+    # The automatic note follows a corrected status (e.g. "Missed by customer" -> salesperson did not answer);
+    # a note typed by anyone is never overwritten
+    if not created and not call.agent_notes and li.notes != _notes(call) and li.notes in _auto_notes(call):
+        li.notes = _notes(call)
+        LeadInteraction.objects.filter(pk=li.pk).update(notes=li.notes)
 
     if not created and li.student_id is None and call.lead_id:
         li.student_id = call.lead_id

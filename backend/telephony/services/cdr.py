@@ -6,6 +6,10 @@ webhooks, so a call is never logged twice. GET /v1/call/records fields used (doc
 call_id, uuid, direction, status, service, date, time, end_stamp, call_duration, answered_seconds,
 agent_number, client_number, did_number, recording_url, hangup_cause, missed_agents.
 ASSUMPTION to confirm with a real response: 'date' + 'time' are the call start in the account timezone.
+
+Click-to-call (outbound) records follow the same rule as webhooks (payload.outbound_verdict: connected only
+if the CUSTOMER answered, per call_status), but are marked source=call_records so that they never override
+a webhook's final verdict and never turn a missed call into a connected one (services/events.py).
 """
 import datetime
 import logging
@@ -51,6 +55,7 @@ def record_to_payload(record):
     start = f'{date} {time_}' if date and time_ and ':' not in str(date) else (date or None)
     payload = {
         'event': 'hangup',
+        'source': 'call_records',
         'call_id': _first(record, 'call_id', 'uuid', 'id'),
         'direction': {'OUTBOUND': 'outbound', 'INBOUND': 'inbound'}.get(direction, record.get('direction')),
         'call_status': record.get('status'),
@@ -91,6 +96,9 @@ def _already_complete(payload):
     call = SmartfloCall.objects.filter(call_id=payload.get('call_id')).first()
     if call is None or call.status not in FINAL:
         return False
+    if call.direction == SmartfloCall.DIRECTION_OUTBOUND:
+        # Outbound billsec is the customer's talk time, smaller than the record's billsec: compare recordings only
+        return bool(call.recording_url_raw or not payload.get('recording_url'))
     try:
         billsec = int(float(payload.get('billsec') or 0))
     except (TypeError, ValueError):

@@ -93,7 +93,7 @@ class OutboundWebhookTests(TelephonyTestCase):
         self.assertEqual(li.call_status, 'CONNECTED')
         self.assertEqual(li.call_duration, 20)
 
-    def test_agent_missed_creates_no_interaction(self):
+    def test_agent_missed_creates_missed_interaction(self):
         self.webhook({'event': 'agent_missed', 'ref_id': 'REF-100', 'call_id': 'CALL-100',
                       'direction': 'click_to_call', 'call_status': 'missed'})
         # A generic hangup for the same call must not turn it into a lead call
@@ -101,7 +101,9 @@ class OutboundWebhookTests(TelephonyTestCase):
                       'direction': 'click_to_call', 'call_status': 'missed', 'billsec': 0})
         self.call.refresh_from_db()
         self.assertEqual(self.call.status, SmartfloCall.AGENT_MISSED)
-        self.assertEqual(LeadInteraction.objects.count(), 0)
+        li = smartflo_li().get()  # salesperson did not answer: a MISSED row, 0 sec, note
+        self.assertEqual((li.call_status, li.call_duration, li.author), ('MISSED', 0, self.sales))
+        self.assertEqual(li.notes, 'Salesperson did not answer (Smartflo)')
 
     def test_inferred_customer_missed_corrected_by_explicit_agent_missed(self):
         self.webhook({'event': 'hangup', 'ref_id': 'REF-100', 'direction': 'click_to_call',
@@ -111,7 +113,8 @@ class OutboundWebhookTests(TelephonyTestCase):
         self.webhook({'event': 'agent_missed', 'ref_id': 'REF-100', 'direction': 'click_to_call'})
         self.call.refresh_from_db()
         self.assertEqual(self.call.status, SmartfloCall.AGENT_MISSED)
-        self.assertEqual(LeadInteraction.objects.count(), 0)
+        self.assertEqual(smartflo_li().count(), 1)  # same row kept (never deleted), still MISSED
+        self.assertEqual(smartflo_li().get().notes, 'Salesperson did not answer (Smartflo)')
 
     def test_customer_missed_is_logged_as_missed(self):
         self.webhook({'event': 'customer_missed', 'ref_id': 'REF-100', 'call_id': 'CALL-100',
