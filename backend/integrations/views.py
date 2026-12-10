@@ -2,6 +2,7 @@
 import logging
 from rest_framework import views, response, permissions
 from core.models import Student
+from crm.utils import SALES_SIDE_ROLES, can_work_on_lead, check_is_sales_manager
 from .utils import WiseService
 from .models import IntegrationSetting
 from .serializers import IntegrationSettingSerializer
@@ -28,7 +29,12 @@ class LMSProxyView(views.APIView):
                     if student.batch:
                         if student.batch.primary_mentor == request.user or student.batch.secondary_mentors.filter(id=request.user.id).exists():
                             is_mentor = True
-                    if not is_mentor:
+                    is_sales_lead_or_head = (
+                        request.user.role in SALES_SIDE_ROLES
+                        and check_is_sales_manager(request.user)
+                        and can_work_on_lead(request.user, student, request)
+                    )
+                    if not (is_mentor or is_sales_lead_or_head):
                          return response.Response({"error": "Permission denied"}, status=403)
             else:
                 student = request.user.student_profile

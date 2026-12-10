@@ -528,7 +528,7 @@ const SalesModule = () => {
     const fetchLiveWiseData = async (studentId) => {
         setLoadingWise(true);
         try {
-            const res = await api.get(`integrations/details/?student_id=${studentId}`);
+            const res = await api.get(`integrations/details/?student_id=${studentId}`, { skipForbidden: true });
             setWiseData(res.data);
         } catch (err) {
             console.error("Failed to fetch Wise details", err);
