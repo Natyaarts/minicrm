@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import client from './client';
 import { getCurrentUserKey } from '../utils/ActiveCallSession';
-import { DISABLED_CONFIG, isSameNumber, isSmartfloNumber, matchesExpectedRingBack, RING_BACK_WINDOW_MS } from '../utils/smartfloNumbers';
+import { DISABLED_CONFIG, isSmartfloNumber, matchesExpectedRingBack, RING_BACK_WINDOW_MS } from '../utils/smartfloNumbers';
 
 /**
  * Tata Smartflo telephony (sales only). Inert unless GET /telephony/config/ says enabled for the signed-in
@@ -97,19 +97,16 @@ export const isSmartfloEnabledCached = async () => {
 };
 
 // ── Expected ring-back of a click-to-call ──
-// After a successful click-to-call, Smartflo rings this salesperson's own phone. The number the phone shows
-// for that leg is often "+91" + the last 6 digits of the lead's number, not a Smartflo number, so the number
-// check above misses it. The button stores the lead's number with a deadline; the call listener claims it
-// for the first matching incoming call (memory + AsyncStorage, so a JS reload in between does not lose it).
+// After a click-to-call, Smartflo rings this salesperson's own phone. The number the phone shows for that leg
+// is the lead's number, often cut to "+91" + its last 6 digits, not a Smartflo number, so the number check
+// above misses it. The button stores the lead's number when it is tapped, with a deadline; the call listener
+// claims it for the first matching incoming call (memory + AsyncStorage, so a JS reload in between does not
+// lose it) and remembers for that call only that it was a Smartflo call.
 const EXPECT_KEY = 'smartfloExpectedRingBack';
-// After a call was recognised this way, the missed-call event of the same call (sent after IDLE) must also
-// be recognised although the expectation is already used up
-const RECOGNISED_MS = 2 * 60 * 1000;
 // Longest call whose end may still be checked against the expectation (backend MAX_CALL_SPAN is the same)
 const EXPECTATION_KEEP_MS = 3 * 60 * 60 * 1000;
 
-let expectation = null; // { userKey, leadNumber, deadline }
-let recognised = null;  // { userKey, phone, until }
+let expectation = null; // { userKey, leadNumber, since, deadline }
 
 const loadExpectation = async (userKey) => {
   if (expectation && expectation.userKey === userKey) return expectation;
@@ -128,29 +125,52 @@ const clearExpectation = async () => {
   try { await AsyncStorage.removeItem(EXPECT_KEY); } catch (_) {}
 };
 
+const storeExpectation = async (next) => {
+  expectation = next;
+  try { await AsyncStorage.setItem(EXPECT_KEY, JSON.stringify(next)); } catch (_) {}
+};
+
 /**
- * Called after a successful click-to-call. leadNumber may be '' (only Smartflo numbers then match);
- * requestedAtMs is when the click-to-call request was sent (the phone can ring before the reply arrives).
+ * Called when click-to-call is tapped, before the request is sent (the phone can ring before the reply).
+ * leadNumber may be '' (only Smartflo numbers then match, until confirmSmartfloRingBack). Resolves to the
+ * previous expectation, for cancelSmartfloRingBack.
  */
-export const expectSmartfloRingBack = async (leadNumber, requestedAtMs) => {
+export const expectSmartfloRingBack = async (leadNumber, tappedAtMs) => {
   try {
     const userKey = await getCurrentUserKey();
-    if (!userKey) return;
-    const now = Date.now();
-    expectation = {
+    if (!userKey) return null;
+    const previous = await loadExpectation(userKey);
+    await storeExpectation({
       userKey,
       leadNumber: String(leadNumber || ''),
-      since: Number.isFinite(requestedAtMs) ? requestedAtMs : now,
-      deadline: now + RING_BACK_WINDOW_MS,
-    };
-    await AsyncStorage.setItem(EXPECT_KEY, JSON.stringify(expectation));
-  } catch (_) {}
+      since: tappedAtMs,
+      deadline: tappedAtMs + RING_BACK_WINDOW_MS,
+    });
+    return previous;
+  } catch (_) {
+    return null;
+  }
+};
+
+/**
+ * The server accepted the click-to-call tapped at tappedAtMs: use the number it dialled. Does nothing once the
+ * ring-back was claimed, so a later real call from this lead is never taken for it.
+ */
+export const confirmSmartfloRingBack = async (leadNumber, tappedAtMs) => {
+  if (!leadNumber || !expectation || expectation.since !== tappedAtMs) return;
+  await storeExpectation({ ...expectation, leadNumber: String(leadNumber) });
+};
+
+/** The server refused the click-to-call tapped at tappedAtMs: no ring-back will come for it. */
+export const cancelSmartfloRingBack = async (tappedAtMs, previous) => {
+  if (!expectation || expectation.since !== tappedAtMs) return;
+  if (previous) await storeExpectation(previous);
+  else await clearExpectation();
 };
 
 /**
  * True (once) when `phone` is the expected ring-back of this user's last click-to-call: the expectation is
- * then cleared, and the number remembered briefly for the missed-call event. ringAtMs is when the call
- * started ringing (default: now). An expectation is cleared once it has expired and no call can claim it
+ * then cleared. ringAtMs is when the call started ringing (default: now). An expectation is cleared once it has expired and no call can claim it
  * any more. Uses only cached data; never throws.
  */
 export const claimExpectedSmartfloCall = async (phone, ringAtMs) => {
@@ -169,20 +189,7 @@ export const claimExpectedSmartfloCall = async (phone, ringAtMs) => {
       return false;
     }
     await clearExpectation();
-    recognised = { userKey, phone: String(phone), until: now + RECOGNISED_MS };
     return true;
-  } catch (_) {
-    return false;
-  }
-};
-
-/** The same call was recognised as a Smartflo ring-back moments ago (see claimExpectedSmartfloCall). */
-export const wasRecognisedSmartfloCall = async (phone) => {
-  try {
-    if (!recognised || !phone || Date.now() > recognised.until) return false;
-    const userKey = await getCurrentUserKey();
-    if (recognised.userKey !== userKey) return false;
-    return String(phone) === recognised.phone || isSameNumber(phone, recognised.phone);
   } catch (_) {
     return false;
   }

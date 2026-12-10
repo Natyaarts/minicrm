@@ -308,6 +308,7 @@ export default function TaskDetailsScreen() {
           {item.mobile ? (
             <SmartfloCallButton
               leadId={item.lead}
+              leadPhone={item.mobile}
               assignedTo={item.owner_id ?? null}
               config={smartfloConfig}
               variant="pill"

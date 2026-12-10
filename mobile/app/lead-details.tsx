@@ -612,7 +612,7 @@ export default function LeadDetailsScreen() {
             </TouchableOpacity>
           </View>
           {/* Smartflo call (only when enabled for this user); the phone row above stays the SIM call */}
-          {phoneNum ? <SmartfloCallButton leadId={leadId as string} style={{ marginTop: 10 }} /> : null}
+          {phoneNum ? <SmartfloCallButton leadId={leadId as string} leadPhone={phoneNum} style={{ marginTop: 10 }} /> : null}
         </View>
 
         {/* Call Statistics Summary Card */}

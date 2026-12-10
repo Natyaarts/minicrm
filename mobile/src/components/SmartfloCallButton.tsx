@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, TextStyle, TouchableOpacity, ViewStyle } from 'react-native';
 import { FontAwesome5 } from '@expo/vector-icons';
-import { clickToCall, expectSmartfloRingBack, getTelephonyConfig, telephonyErrorMessage } from '../api/telephony';
+import {
+  cancelSmartfloRingBack, clickToCall, confirmSmartfloRingBack, expectSmartfloRingBack, getTelephonyConfig, telephonyErrorMessage,
+} from '../api/telephony';
 import type { TelephonyConfig } from '../utils/smartfloNumbers';
 
 /** GET /telephony/config/ as the app sees it; helper fields are only present for SUPER_ADMIN. */
@@ -34,14 +36,16 @@ export function useSmartfloConfig(): SmartfloConfig | null {
  * variant: default = full-width labelled button; "round" = 36x36 icon button for list rows;
  *          "pill" = small labelled pill for action rows (style it with `style` / `textStyle`).
  * compact: kept for existing callers, a bare 12px icon.
+ * leadPhone: the lead's number, so the call listener knows the ring-back of this call from the moment of the tap.
  * assignedTo: the lead owner's user id. Pass it (even null) to grey the button out for helpers (SUPER_ADMIN)
  *             when there is no caller ID: the owner has no enabled Smartflo number and the helper has none.
  * config: pass the result of useSmartfloConfig() to skip the per-button config read.
  */
 export default function SmartfloCallButton({
-  leadId, compact = false, variant, assignedTo, config, label = 'Smartflo', style, textStyle,
+  leadId, leadPhone, compact = false, variant, assignedTo, config, label = 'Smartflo', style, textStyle,
 }: {
   leadId?: number | string | null;
+  leadPhone?: string | null;
   compact?: boolean;
   variant?: 'round' | 'pill';
   assignedTo?: number | string | null;
@@ -75,12 +79,13 @@ export default function SmartfloCallButton({
       return;
     }
     setBusy(true);
+    // Smartflo will ring this phone: tell the call listener to treat that ring-back as a Smartflo call
+    // (no phone recording, no review screen, no missed-call row; the webhook logs it)
+    const tappedAt = Date.now();
+    const previous = await expectSmartfloRingBack(leadPhone || '', tappedAt);
     try {
-      const requestedAt = Date.now();
       const res = await clickToCall(leadId);
-      // Smartflo now rings this phone: tell the call listener to treat that ring-back as a Smartflo call
-      // (no phone recording, no review screen, no missed-call row; the webhook logs it)
-      await expectSmartfloRingBack(res?.data?.customer_number || '', requestedAt);
+      await confirmSmartfloRingBack(res?.data?.customer_number || '', tappedAt);
       if (res?.data?.status === 'pending') {
         // Smartflo replied slowly but is placing the call: not an error
         Alert.alert('Connecting…', 'Please answer your phone.');
@@ -88,6 +93,8 @@ export default function SmartfloCallButton({
         Alert.alert('Calling via Smartflo', 'Your phone will ring first. Answer it to be connected to the lead.');
       }
     } catch (err: any) {
+      // Refused by our server: no ring-back. No reply at all (or a gateway error page): the call may still ring.
+      if (err?.response?.data?.error) await cancelSmartfloRingBack(tappedAt, previous);
       if (err?.response?.status === 409) {
         Alert.alert('Call already in progress', err.response.data?.error
           || 'You already have a Smartflo call in progress. Finish it before starting another.');

@@ -1,7 +1,6 @@
 // Run: node --test "tests/*.test.mjs"   (Node 23.6+ strips TypeScript types natively)
 // The expected ring-back of a click-to-call (src/api/telephony.js) with storage and the API mocked:
-// SmartfloCallButton stores it, GlobalCallListener claims it once for the matching incoming call, and the
-// missed-call event of that same call still sees it as recognised.
+// SmartfloCallButton stores it when tapped, GlobalCallListener claims it once for the matching incoming call.
 import { register } from 'node:module';
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,8 +8,8 @@ import assert from 'node:assert/strict';
 register('./support/rn-loader.mjs', import.meta.url);
 
 const {
-  refreshTelephonyConfig, expectSmartfloRingBack, claimExpectedSmartfloCall, wasRecognisedSmartfloCall,
-  isSmartfloEnabledCached,
+  refreshTelephonyConfig, expectSmartfloRingBack, confirmSmartfloRingBack, cancelSmartfloRingBack,
+  claimExpectedSmartfloCall, isSmartfloEnabledCached,
 } = await import('../src/api/telephony.js');
 
 const LEAD = '+919847719073';
@@ -34,13 +33,11 @@ beforeEach(() => {
   globalThis.__clientCalls.length = 0;
 });
 
-test('the truncated ring-back is claimed once, then stays recognised for its missed-call event', async () => {
+test('the truncated ring-back is claimed once', async () => {
   await signIn();
   await expectSmartfloRingBack(LEAD, Date.now());
   assert.equal(await claimExpectedSmartfloCall('+91719073'), true);
   assert.equal(await claimExpectedSmartfloCall('+91719073'), false, 'used up: a second call is not taken for it');
-  assert.equal(await wasRecognisedSmartfloCall('+91719073'), true);
-  assert.equal(await wasRecognisedSmartfloCall('+919876543210'), false);
   assert.equal(globalThis.__storage.has('smartfloExpectedRingBack'), false, 'cleared from storage after use');
 });
 
@@ -58,15 +55,14 @@ test('an unrelated call does not use up the expectation', async () => {
   assert.equal(await claimExpectedSmartfloCall('+919876543210'), false);
   assert.equal(await claimExpectedSmartfloCall('+91784951'), false);
   assert.equal(await claimExpectedSmartfloCall(''), false);
-  assert.equal(await wasRecognisedSmartfloCall('+919876543210'), false);
   assert.equal(await claimExpectedSmartfloCall('+91719073'), true);
 });
 
-test('a call ringing after the ~90s deadline, or before the request, is not the ring-back', async () => {
+test('a call ringing after the 2 minute deadline, or before the request, is not the ring-back', async () => {
   await signIn();
   const requestedAt = Date.now();
   await expectSmartfloRingBack(LEAD, requestedAt);
-  assert.equal(await claimExpectedSmartfloCall('+91719073', Date.now() + 91_000), false);
+  assert.equal(await claimExpectedSmartfloCall('+91719073', requestedAt + 121_000), false);
   assert.equal(await claimExpectedSmartfloCall('+91719073', requestedAt - 5_000), false);
   // A call that rang inside the window is still recognised when it ends later (checked with its ring time)
   assert.equal(await claimExpectedSmartfloCall('+91719073', requestedAt + 2_000), true);
@@ -85,7 +81,6 @@ test('nothing is claimed without Smartflo enabled (mentors, users without an age
   await expectSmartfloRingBack(LEAD, Date.now());
   assert.equal(await claimExpectedSmartfloCall('+91719073'), false);
   assert.equal(await claimExpectedSmartfloCall(LEAD), false);
-  assert.equal(await wasRecognisedSmartfloCall('+91719073'), false);
 });
 
 test('without any click-to-call nothing is claimed (personal-number calls unchanged)', async () => {
@@ -107,5 +102,41 @@ test('the expectation survives a JS reload (kept in storage)', async () => {
   await expectSmartfloRingBack(LEAD, Date.now());
   const stored = JSON.parse(globalThis.__storage.get('smartfloExpectedRingBack'));
   assert.equal(stored.leadNumber, LEAD);
-  assert.ok(stored.deadline > Date.now() + 80_000 && stored.deadline <= Date.now() + 90_000);
+  assert.ok(stored.deadline > Date.now() + 110_000 && stored.deadline <= Date.now() + 120_000);
+});
+
+test('the lead number from the tap is enough, before any reply from the server', async () => {
+  await signIn();
+  await expectSmartfloRingBack('98477 19073', Date.now());
+  assert.equal(await claimExpectedSmartfloCall('+919847719073'), true);
+});
+
+test('a reply arriving after the ring-back was claimed does not hide a later real call from the lead', async () => {
+  await signIn();
+  const tappedAt = Date.now();
+  await expectSmartfloRingBack(LEAD, tappedAt);
+  assert.equal(await claimExpectedSmartfloCall(LEAD), true);
+  await confirmSmartfloRingBack(LEAD, tappedAt);
+  assert.equal(await claimExpectedSmartfloCall(LEAD), false);
+});
+
+test('the reply fills in a number that was not known at the tap', async () => {
+  await signIn();
+  const tappedAt = Date.now();
+  await expectSmartfloRingBack('', tappedAt);
+  assert.equal(await claimExpectedSmartfloCall(LEAD), false);
+  await confirmSmartfloRingBack(LEAD, tappedAt);
+  assert.equal(await claimExpectedSmartfloCall(LEAD), true);
+});
+
+test('a refused click-to-call is forgotten, and an earlier one still pending is kept', async () => {
+  await signIn();
+  const first = Date.now();
+  await cancelSmartfloRingBack(first, await expectSmartfloRingBack(LEAD, first));
+  assert.equal(await claimExpectedSmartfloCall(LEAD), false);
+
+  await expectSmartfloRingBack(LEAD, first);
+  const second = first + 1;
+  await cancelSmartfloRingBack(second, await expectSmartfloRingBack('+919876543210', second));
+  assert.equal(await claimExpectedSmartfloCall(LEAD, second), true);
 });

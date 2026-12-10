@@ -778,6 +778,7 @@ export default function SalesScreen() {
           {phone ? (
             <SmartfloCallButton
               leadId={item.id}
+              leadPhone={phone}
               assignedTo={item.assigned_to ?? null}
               config={smartfloConfig}
               variant="round"

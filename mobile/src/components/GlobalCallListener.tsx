@@ -12,17 +12,10 @@ import {
 import * as DocumentPicker from 'expo-document-picker';
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import IncomingLeadPopup from './IncomingLeadPopup';
+import { createCallTracker, type TrackedCall } from '../utils/incomingCallTracker';
 import {
-  claimExpectedSmartfloCall, isSmartfloAgentCall, isSmartfloEnabledCached, refreshTelephonyConfig, wasRecognisedSmartfloCall,
+  claimExpectedSmartfloCall, isSmartfloAgentCall, isSmartfloEnabledCached, refreshTelephonyConfig,
 } from '../api/telephony';
-
-/**
- * The expected ring-back of this salesperson's own click-to-call (see claimExpectedSmartfloCall), or the
- * same call recognised moments ago by another handler. ringAtMs: when the call started ringing (default
- * now). False for everyone without Smartflo enabled, so mentors and other users are never affected.
- */
-const isSmartfloRingBack = async (phone?: string | null, ringAtMs?: number | null): Promise<boolean> =>
-  (await wasRecognisedSmartfloCall(phone)) || (await claimExpectedSmartfloCall(phone, ringAtMs ?? undefined));
 
 // Mentor review outcomes (same values as dialpad.tsx FEEDBACK_STATUSES / StudentFeedback.STATUS_CHOICES)
 const MENTOR_FEEDBACK_STATUSES = [
@@ -52,6 +45,33 @@ interface MentorCallSession {
   callEndMs?: number;
   // Recording-match window of a connected call (late phone recording)
   window?: { start: number; end: number; prevEnd: number; seconds: number };
+}
+
+/** One incoming phone call, from its first RINGING. Nothing here is shared with any other call. */
+interface IncomingCall extends TrackedCall {
+  // End of the previous call session when this call rang: the floor for its CallLog row and recording search
+  sessionFloorMs: number;
+  // Set by the RINGING check: logged by the Smartflo webhook, so the phone does not track it
+  smartflo: boolean;
+  checked: Promise<void>;            // the RINGING check; OFFHOOK / IDLE of this call wait for it
+  smartfloAtEnd?: Promise<boolean>;  // set at IDLE: final answer, shared with the missed-call event
+  lead: Promise<any>;                // CRM lead with this number, or null
+  mentorSession: MentorCallSession | null;
+  incomingFlagToken: number;
+}
+
+/** An ended call waiting for, or shown in, the Incoming Call Review. */
+interface CallReview {
+  mobileCallId: string;
+  phone: string;
+  duration: number;
+  status: 'CONNECTED' | 'MISSED';
+  recordingPath: string | null;
+  start: number;   // epoch ms
+  end: number;
+  lead: Promise<any>;
+  mentor: { session: MentorCallSession; matches: MentorStudentMatch[] } | null;
+  mentorNoMatchNote: string | null;
 }
 
 const describeApiError = (e: any): string => {
@@ -108,20 +128,25 @@ export default function GlobalCallListener() {
   const [manualRecordingFile, setManualRecordingFile] = useState<any>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Refs for background state tracking
-  const isIncomingRef = useRef(false);
-  const isOffhookRef = useRef(false);
-  const incomingPhoneRef = useRef<string | null>(null);
-  const callStartTimeRef = useRef<number | null>(null);
-  // When the phone started ringing: CallLog.DATE of an incoming call is the ring start, not the answer time
-  const ringStartTimeRef = useRef<number | null>(null);
-  // Start / end (epoch ms) of the call shown in the review screen
-  const reviewCallWindowRef = useRef<{ start: number | null; end: number | null }>({ start: null, end: null });
-  const timerRef = useRef<NodeJS.Timeout | null>(null);
+  const lastIncomingEndRef = useRef(0);   // epoch ms of the last incoming call's IDLE
+  // Every incoming call keeps its own data (see incomingCallTracker)
+  const callTrackerRef = useRef(createCallTracker<IncomingCall>((base) => ({
+    ...base,
+    sessionFloorMs: Math.max(getLastCallSessionEndTimeMs(), lastIncomingEndRef.current),
+    smartflo: false,
+    checked: Promise.resolve(),
+    lead: Promise.resolve(null),
+    mentorSession: null,
+    incomingFlagToken: 0,
+  })));
+  const recorderCallIdRef = useRef(0);    // the call the native recorder was last started for
+  // The call in the review screen, and ended calls waiting for that screen
+  const reviewRef = useRef<CallReview | null>(null);
+  const reviewQueueRef = useRef<CallReview[]>([]);
+  const reviewOpenRef = useRef(false);   // reviewRef is on screen (false while the next one is about to open)
 
   // ── Mentor path (incoming calls saved as StudentFeedback) ──
   const mentorSessionRef = useRef<MentorCallSession | null>(null);
-  const incomingFlagTokenRef = useRef(0);
   const mentorRecordingRemovedRef = useRef(false);
   const [mentorReview, setMentorReview] = useState<MentorCallSession | null>(null);
   const [mentorMatches, setMentorMatches] = useState<MentorStudentMatch[]>([]);
@@ -135,17 +160,15 @@ export default function GlobalCallListener() {
   // A call to/from a Smartflo number is logged by the Smartflo webhook, so the phone neither auto-logs it
   // nor opens the save modal; IncomingLeadPopup is shown instead. Only true for an enabled telephony agent
   // (GET /telephony/config/), never for mentors: for everyone else every handler below runs as before.
-  const smartfloCallRef = useRef(false);
   const [smartfloPopup, setSmartfloPopup] = useState<'ringing' | 'ended' | null>(null);
 
-  // Starts (or, for a repeated RINGING broadcast of the same call, keeps) the mentor session of this call
-  const startMentorSession = (phone: string) => {
-    const cur = mentorSessionRef.current;
-    if (cur && !cur.ended && (cur.phone || !phone)) return;
+  // Starts the mentor session of this call (again when its number became known; the mobile_call_id is kept)
+  const startMentorSession = (call: IncomingCall) => {
+    const phone = call.phone;
     const s: MentorCallSession = {
-      mobileCallId: cur && !cur.ended ? cur.mobileCallId : generateMobileCallId(phone, 'INCOMING'),
-      phone: phone || '',
-      ended: false,
+      mobileCallId: call.mentorSession?.mobileCallId || generateMobileCallId(phone, 'INCOMING'),
+      phone,
+      ended: call.ended,
       isMentor: false,
       userKey: '',
       matchPromise: Promise.resolve(null),
@@ -161,6 +184,7 @@ export default function GlobalCallListener() {
         return matches;
       });
     });
+    call.mentorSession = s;
     mentorSessionRef.current = s;
   };
 
@@ -196,22 +220,262 @@ export default function GlobalCallListener() {
   };
 
   // An incoming call turned out to be a Smartflo call (logged by the webhook): drop the phone-side tracking
-  // started for it, so it gets no timer, ringing banner, phone recording, review screen or call-log row.
-  const abandonPhoneTracking = async () => {
-    stopTimer();
-    setShowRingingBanner(false);
-    bannerAnim.setValue(-120);
-    if (Platform.OS === 'android') await cancelNativeRecording();
-    // Session boundary: this call's phone recording must never be attached to a later call
+  // started for it, so it gets no ringing banner, phone recording, review screen or call-log row.
+  const abandonPhoneTracking = async (call: IncomingCall) => {
+    const session = call.mentorSession;
+    if (!session) return;   // tracking never started
+    call.mentorSession = null;
+    session.ended = true;
+    endIncomingCall(call.incomingFlagToken);
+    if (callTrackerRef.current.newest() === call) {
+      setShowRingingBanner(false);
+      bannerAnim.setValue(-120);
+    }
+    if (Platform.OS === 'android' && recorderCallIdRef.current <= call.id) await cancelNativeRecording();
+  };
+
+  const slideBannerOut = () => {
+    Animated.timing(bannerAnim, {
+      toValue: -120,
+      duration: 250,
+      useNativeDriver: true,
+    }).start(() => setShowRingingBanner(false));
+  };
+
+  // The CRM lead with this number, or null (not found, or the lookup failed)
+  const findLead = async (phone: string): Promise<any> => {
+    try {
+      const cleanPhone = phone.replace(/\D/g, '').slice(-10); // get last 10 digits
+      const res = await client.get('/core/students/', { params: { search: cleanPhone } });
+      const data = res.data?.results || res.data || [];
+      return data[0] || null;
+    } catch (err) {
+      console.log('Failed to find lead globally:', err);
+      return null;
+    }
+  };
+
+  // RINGING of a new call, or its number became known. Must stay quick: OFFHOOK / IDLE of the call wait for it.
+  const handleRinging = async (call: IncomingCall) => {
+    const phone = call.phone;
+    if (await isSmartfloAgentCall(phone) || await claimExpectedSmartfloCall(phone, call.ringStartMs)) {
+      // Smartflo leg (click-to-call ringing this agent, or a lead calling back): pop-up only, no phone logging
+      call.smartflo = true;
+      // An earlier RINGING broadcast of this call (number not known yet) may have started phone tracking
+      await abandonPhoneTracking(call);
+      if (!call.ended) setSmartfloPopup('ringing');
+      return;
+    }
+    call.smartflo = false;
+
+    // Tells dialpad.tsx (mentor mode) to ignore native recording events of this incoming call
+    call.incomingFlagToken = beginIncomingCall();
+    startMentorSession(call);
+    call.lead = phone ? findLead(phone) : Promise.resolve(null);
+    if (call.ended || callTrackerRef.current.newest() !== call) return;
+
+    setRingingPhone(phone || 'Unknown Number');
+    setRingingLeadInfo(null);
+    setLoadingRingingLead(!!phone);
+    if (call.answeredMs !== null) return;
+    setShowRingingBanner(true);
+    // Animate banner sliding in from top
+    Animated.spring(bannerAnim, {
+      toValue: 0,
+      useNativeDriver: true,
+      tension: 80,
+      friction: 10,
+    }).start();
+    const lead = call.lead;
+    lead.then((found) => {
+      if (callTrackerRef.current.newest() !== call || call.lead !== lead) return;
+      setRingingLeadInfo(found);
+      setLoadingRingingLead(false);
+    });
+  };
+
+  // OFFHOOK of an incoming call: hide banner, start the recording session
+  const handleAnswered = async (call: IncomingCall) => {
+    await call.checked;
+    if (call.smartflo || call.ended) return;
+    slideBannerOut();
+    if (Platform.OS === 'android') {
+      recorderCallIdRef.current = call.id;
+      const path = await startNativeRecording(call.phone);
+      console.log("Global incoming call recording fallback:", path);
+    }
+  };
+
+  // IDLE: called exactly once per incoming call. nextCallStartMs: when a call connected during this one rang.
+  // Resolves to whether this call connected.
+  const handleCallEnded = async (call: IncomingCall, endTime: number, nextCallStartMs?: number): Promise<boolean> => {
+    if (await call.smartfloAtEnd) {
+      // Logged by the Smartflo webhook. Not known at RINGING when the ring came before the click-to-call reply
+      await abandonPhoneTracking(call);
+      // Session boundary: this call's phone recording must never be attached to a later call
+      markCallSessionEnded(Date.now());
+      setSmartfloPopup('ended');
+      return call.answeredMs !== null;
+    }
+
+    const mentorSession = call.mentorSession;
+    if (mentorSession) mentorSession.ended = true;
+    let foundRecording: string | null = null;
+    let reviewRecording: string | null = null;
+    const prevSessionEndMs = call.sessionFloorMs;
+    const rawStart = call.answeredMs || (endTime - 5000);
+    const startTime = Math.max(rawStart, prevSessionEndMs);
+    // CallLog.DATE of an incoming call is when it started ringing
+    const ringStart = Math.max(call.ringStartMs, prevSessionEndMs);
+    const wasOffhook = call.answeredMs !== null;
+    const phone = call.phone;
+
+    let authoritativeDuration = 0;
+    let isConnected = false;
+    let callLogUnreadable = false;
+    let callLogRowId: number | null = null;
+
+    if (wasOffhook && startTime) {
+      if (Platform.OS === 'android' && phone) {
+        // Pure reads, polled for up to ~10s while the phone writes the row
+        const lookup = await waitForCallLogEntry(phone, ringStart, prevSessionEndMs, 'INCOMING', { timeoutMs: 10_000 });
+        if (lookup.kind === 'found') {
+          authoritativeDuration = lookup.entry.durationSec;
+          isConnected = authoritativeDuration > 0;
+          callLogRowId = lookup.entry.rowId;
+        } else if (lookup.kind === 'unreadable') {
+          // READ_CALL_LOG off: status unknown, keep the recording instead of discarding it
+          callLogUnreadable = true;
+          console.warn(`[calllog] incoming: CallLog unreadable (${lookup.reason}), keeping the recording`);
+        }
+      }
+    }
+
+    // The native recorder has one session: leave it alone once a later call has started its own
+    const ownsRecorder = recorderCallIdRef.current <= call.id;
+    if (Platform.OS === 'android' && wasOffhook && (callLogUnreadable || (isConnected && authoritativeDuration > 0))) {
+      const consumedSet = await getConsumedRecordings();
+      let path: string | null = ownsRecorder ? await stopNativeRecording(prevSessionEndMs) : null;
+      if (path && isRecordingConsumed(path, consumedSet)) {
+        path = null;
+      }
+      if (!path && phone) {
+        path = await findRecentRecordingInMappedFolder(
+          phone, startTime, endTime, consumedSet, prevSessionEndMs, authoritativeDuration, { label: 'incoming', nextCallStartMs }
+        );
+      }
+      if (path && !isRecordingConsumed(path, consumedSet)) {
+        reviewRecording = path;
+        foundRecording = path;
+        const exactDuration = await extractDurationFromAudio(path);
+        if (exactDuration && exactDuration > 0) {
+          authoritativeDuration = exactDuration;
+        }
+      }
+    } else if (Platform.OS === 'android' && ownsRecorder) {
+      await cancelNativeRecording();
+    }
+
+    // Outcome decided: consume the CallLog row exactly once (also for a missed row)
+    if (callLogRowId !== null) await markCallLogRowConsumed(callLogRowId, endTime);
+
     markCallSessionEnded(Date.now());
-    if (mentorSessionRef.current) mentorSessionRef.current.ended = true;
-    endIncomingCall(incomingFlagTokenRef.current);
-    isIncomingRef.current = false;
-    isOffhookRef.current = false;
-    incomingPhoneRef.current = null;
-    callStartTimeRef.current = null;
-    ringStartTimeRef.current = null;
-    setRecordedFilePath(null);
+
+    // CallLog unreadable: a found recording with a real duration is the evidence the call connected
+    if (callLogUnreadable && authoritativeDuration > 0) isConnected = true;
+
+    // Unified rule: duration > 0 -> CONNECTED, duration == 0 -> MISSED
+    const finalDuration = isConnected && authoritativeDuration > 0 ? authoritativeDuration : 0;
+    const finalStatus: 'CONNECTED' | 'MISSED' = finalDuration > 0 ? 'CONNECTED' : 'MISSED';
+
+    const review: CallReview = {
+      mobileCallId: generateMobileCallId(phone, 'INCOMING'),
+      phone,
+      duration: finalDuration,
+      status: finalStatus,
+      recordingPath: null,
+      // Real call times for "Save & Upload Log" (same choice as the mentor path: answered -> answer time,
+      // missed -> ring start)
+      start: wasOffhook ? startTime : ringStart,
+      end: endTime,
+      lead: call.lead,
+      mentor: null,
+      mentorNoMatchNote: null,
+    };
+
+    // Mentor path. isMentor was resolved from the cached role at RINGING; for everyone else this
+    // block is skipped and the modal opens exactly as before.
+    if (mentorSession?.isMentor) {
+      const matches = await mentorMatchDecision(mentorSession);
+      if (matches && matches.length > 0) {
+        mentorSession.callStartMs = review.start;
+        mentorSession.callEndMs = endTime;
+        if (finalStatus === 'CONNECTED') {
+          mentorSession.window = { start: startTime, end: endTime, prevEnd: prevSessionEndMs, seconds: finalDuration };
+        }
+        // One file per call: drop a file already held by another call, reserve ours
+        if (foundRecording) {
+          const reserved = await getReservedRecordings(mentorSession.mobileCallId);
+          if (isRecordingConsumed(foundRecording, reserved)) {
+            reviewRecording = null;
+          } else {
+            // Awaited: the reservation must be stored before endIncomingCall() below lets dialpad accept
+            // recording events again, so a late native event for this file is rejected as "reserved"
+            await reserveRecording(foundRecording, mentorSession.mobileCallId);
+          }
+        }
+        review.mentor = { session: mentorSession, matches };
+        if (finalStatus === 'MISSED' && matches.length === 1) {
+          autoSaveMentorMissed(mentorSession, matches[0].id);
+        }
+      } else {
+        // No student of this mentor (or lookup failed): the current CRM flow handles the call
+        review.mentorNoMatchNote = matches === null
+          ? "Couldn't look up your students (network), so this call is saved to the CRM call log, not to student feedback."
+          : 'No student of yours has this number, so this call is saved to the CRM call log, not to student feedback.';
+      }
+    }
+    review.recordingPath = reviewRecording;
+
+    // Show post-call review modal, after the one already open (if any) is saved or dismissed
+    if (reviewRef.current) reviewQueueRef.current.push(review);
+    else openReview(review);
+    // The incoming call's recording has been handled: dialpad may accept recording events again
+    endIncomingCall(call.incomingFlagToken);
+    return finalStatus === 'CONNECTED';
+  };
+
+  // Fills the review screen with this call's own data and opens it
+  const openReview = (review: CallReview) => {
+    reviewRef.current = review;
+    reviewOpenRef.current = true;
+    setDisplayPhone(review.phone);
+    setCallDuration(review.duration);
+    setCallStatusState(review.status);
+    setRecordedFilePath(review.recordingPath);
+    setManualRecordingFile(null);
+    setPostCallNotes('');
+    setNextFollowupDate(null);
+    setHasExplicitStageChange(false);
+    setLeadInfo(null);
+    setPipelineStatus('');
+    setLoadingLead(true);
+    review.lead.then((lead) => {
+      if (reviewRef.current !== review) return;
+      setLeadInfo(lead);
+      const currentStage = lead?.lead_stage_id ?? lead?.lead_status;
+      setPipelineStatus(currentStage !== undefined && currentStage !== null ? String(currentStage) : '');
+      setLoadingLead(false);
+    });
+
+    const matches = review.mentor?.matches || [];
+    mentorRecordingRemovedRef.current = false;
+    setMentorReview(review.mentor?.session || null);
+    setMentorMatches(matches);
+    setMentorStudentId(matches.length === 1 ? matches[0].id : null);
+    setMentorOutcome(review.status === 'CONNECTED' ? 'CALL_DONE' : 'NO_ANSWER');
+    setMentorNoMatchNote(review.mentorNoMatchNote);
+    setIsModalVisible(true);
   };
 
   useEffect(() => {
@@ -234,14 +498,19 @@ export default function GlobalCallListener() {
       const phone = event.phoneNumber;
       if (!phone) return;
       // Smartflo call: the webhook logs it (and pushes "Missed call" to the salesperson). Includes the ring-back
-      // of a click-to-call shown as "+91" + 6 digits (the ringing handler has usually claimed it already).
-      if (smartfloCallRef.current || await isSmartfloAgentCall(phone) || await isSmartfloRingBack(phone)) return;
+      // of a click-to-call. Sent right after the call's IDLE, so the call's own record knows.
+      const call = Date.now() - lastIncomingEndRef.current < 5000 ? callTrackerRef.current.newest() : null;
+      if (call) {
+        await call.checked;
+        if (await call.smartfloAtEnd) return;
+      }
+      if (await isSmartfloAgentCall(phone) || await claimExpectedSmartfloCall(phone, call?.ringStartMs)) return;
 
       // Mentor with exactly one matching student: this call is saved as StudentFeedback by the IDLE handler,
       // never as a CRM interaction. Everyone else continues below unchanged, including a mentor with no match
       // or with 2+ matching students (no safe automatic student: the CRM row keeps the missed call, and the
       // mentor can still pick the student in the review and Save it as feedback).
-      const mentorSession = mentorSessionRef.current;
+      const mentorSession = call ? call.mentorSession : null;
       if (mentorSession?.isMentor) {
         // Waits for a lookup still in progress (max MENTOR_LOOKUP_WAIT_MS); same result as the IDLE handler
         const matches = await mentorMatchDecision(mentorSession);
@@ -296,241 +565,46 @@ export default function GlobalCallListener() {
       }
     });
 
-    const unsubscribe = listenToCallState(async (event) => {
+    // Android can send each state more than once per call; the tracker ignores the repeats
+    const unsubscribe = listenToCallState((event) => {
       console.log('GlobalCallListener State Event:', event);
       const { state, phoneNumber } = event;
+      const tracker = callTrackerRef.current;
 
       if (state === 'RINGING') {
-        if (await isSmartfloAgentCall(phoneNumber) || await isSmartfloRingBack(phoneNumber)) {
-          // Smartflo leg (click-to-call ringing this agent, or a lead calling back): pop-up only, no phone logging
-          smartfloCallRef.current = true;
-          // An earlier RINGING broadcast of this call (number not known yet) may have started phone tracking
-          if (isIncomingRef.current) await abandonPhoneTracking();
-          setSmartfloPopup('ringing');
-          return;
+        const { call, changed } = tracker.ringing(phoneNumber || '', Date.now());
+        if (changed) {
+          call.checked = call.checked
+            .then(() => handleRinging(call))
+            .catch((e) => console.warn('[GlobalCallListener] ringing failed:', e));
         }
-        smartfloCallRef.current = false; // a new non-Smartflo call: never let a stale flag swallow it
       }
-      if (smartfloCallRef.current) {
-        if (state === 'IDLE') {
-          smartfloCallRef.current = false;
-          // Session boundary: this call's phone recording must never be attached to a later call
-          markCallSessionEnded(Date.now());
-          setSmartfloPopup('ended');
-        }
-        return;
-      }
-
-      if (state === 'RINGING') {
-        // Tells dialpad.tsx (mentor mode) to ignore native recording events of this incoming call
-        incomingFlagTokenRef.current = beginIncomingCall();
-        startMentorSession(phoneNumber);
-        // Ensure no active timer is running during ringing/incoming alerts
-        stopTimer();
-        isIncomingRef.current = true;
-        isOffhookRef.current = false;
-        incomingPhoneRef.current = phoneNumber;
-        callStartTimeRef.current = null;
-        ringStartTimeRef.current = Date.now();
-        setDisplayPhone(phoneNumber);
-        setRingingPhone(phoneNumber || 'Unknown Number');
-        setRingingLeadInfo(null);
-        setShowRingingBanner(true);
-        // Animate banner sliding in from top
-        Animated.spring(bannerAnim, {
-          toValue: 0,
-          useNativeDriver: true,
-          tension: 80,
-          friction: 10,
-        }).start();
-
-        // Pre-fetch CRM lead info while phone is ringing
-        if (phoneNumber) {
-          fetchLeadInfo(phoneNumber);
-          // Also update the ringing banner's lead lookup
-          setLoadingRingingLead(true);
-          try {
-            const cleanPhone = phoneNumber.replace(/\D/g, '').slice(-10);
-            const res = await client.get('/core/students/', { params: { search: cleanPhone } });
-            const data = res.data?.results || res.data || [];
-            if (data.length > 0) setRingingLeadInfo(data[0]);
-          } catch (_) {}
-          finally { setLoadingRingingLead(false); }
-        }
-      } 
       else if (state === 'OFFHOOK') {
-        // Incoming call was answered — hide banner, start UI timer
-        if (isIncomingRef.current) {
-          isOffhookRef.current = true;
-          // Slide banner out
-          Animated.timing(bannerAnim, {
-            toValue: -120,
-            duration: 250,
-            useNativeDriver: true,
-          }).start(() => setShowRingingBanner(false));
-
-          callStartTimeRef.current = Date.now();
-          startTimer();
-          
-          if (Platform.OS === 'android') {
-            const path = await startNativeRecording(incomingPhoneRef.current || "");
-            console.log("Global incoming call recording fallback:", path);
-          }
-        }
-      } 
+        const call = tracker.answered(Date.now());
+        if (call) handleAnswered(call).catch((e) => console.warn('[GlobalCallListener] answered failed:', e));
+      }
       else if (state === 'IDLE') {
-        // Stop timer IMMEDIATELY on IDLE before ANY asynchronous CallLog/recording processing
-        stopTimer();
-
-        // Call ended (answered or missed) — hide banner, show post-call modal
-        Animated.timing(bannerAnim, {
-          toValue: -120,
-          duration: 250,
-          useNativeDriver: true,
-        }).start(() => setShowRingingBanner(false));
-
-        if (isIncomingRef.current && await isSmartfloRingBack(incomingPhoneRef.current || displayPhone, ringStartTimeRef.current)) {
-          // Ring-back of a click-to-call that started ringing before the click-to-call reply arrived (so the
-          // RINGING check could not know it yet): logged by the webhook, so no recording and no review screen
-          await abandonPhoneTracking();
-          setSmartfloPopup('ended');
-          return;
+        slideBannerOut();
+        const endTime = Date.now();
+        const endedCalls = tracker.idle();   // empty for a repeated IDLE or an outgoing call
+        if (endedCalls.length === 0) return;
+        lastIncomingEndRef.current = endTime;
+        for (const call of endedCalls) {
+          call.smartfloAtEnd = call.checked.then(async () =>
+            call.smartflo || claimExpectedSmartfloCall(call.phone, call.ringStartMs));
         }
-
-        if (isIncomingRef.current) {
-          const mentorSession = mentorSessionRef.current;
-          if (mentorSession) mentorSession.ended = true;
-          let foundRecording: string | null = null;
-          const endTime = Date.now();
-          // Previous session's end, captured BEFORE the CallLog lookup and stopNativeRecording() (which
-          // moves it): the floor for the CallLog row and for the recording search
-          const prevSessionEndMs = getLastCallSessionEndTimeMs();
-          const rawStart = callStartTimeRef.current || (Date.now() - 5000);
-          const startTime = Math.max(rawStart, prevSessionEndMs);
-          // CallLog.DATE of an incoming call is when it started ringing
-          const ringStart = Math.max(ringStartTimeRef.current || rawStart, prevSessionEndMs);
-          const wasOffhook = isOffhookRef.current;
-          const phone = incomingPhoneRef.current || displayPhone;
-
-          let authoritativeDuration = 0;
-          let isConnected = false;
-          let callLogUnreadable = false;
-          let callLogRowId: number | null = null;
-
-          if (wasOffhook && startTime) {
-            if (Platform.OS === 'android' && phone) {
-              // Pure reads, polled for up to ~10s while the phone writes the row
-              const lookup = await waitForCallLogEntry(phone, ringStart, prevSessionEndMs, 'INCOMING', { timeoutMs: 10_000 });
-              if (lookup.kind === 'found') {
-                authoritativeDuration = lookup.entry.durationSec;
-                isConnected = authoritativeDuration > 0;
-                callLogRowId = lookup.entry.rowId;
-              } else if (lookup.kind === 'unreadable') {
-                // READ_CALL_LOG off: status unknown, keep the recording instead of discarding it
-                callLogUnreadable = true;
-                console.warn(`[calllog] incoming: CallLog unreadable (${lookup.reason}), keeping the recording`);
-              }
+        // More than one when a second call came in during the first: newest first, it holds the recorder
+        (async () => {
+          let nextCallStartMs: number | undefined;
+          for (const call of endedCalls) {
+            try {
+              if (await handleCallEnded(call, endTime, nextCallStartMs)) nextCallStartMs = call.ringStartMs;
+            } catch (e) {
+              console.warn('[GlobalCallListener] call end failed:', e);
+              endIncomingCall(call.incomingFlagToken);
             }
           }
-
-          if (Platform.OS === 'android' && wasOffhook && (callLogUnreadable || (isConnected && authoritativeDuration > 0))) {
-            const consumedSet = await getConsumedRecordings();
-            let path = await stopNativeRecording(prevSessionEndMs);
-            if (path && isRecordingConsumed(path, consumedSet)) {
-              path = null;
-            }
-            if (!path && phone) {
-              path = await findRecentRecordingInMappedFolder(
-                phone, startTime, endTime, consumedSet, prevSessionEndMs, authoritativeDuration, { label: 'incoming' }
-              );
-            }
-            if (path && !isRecordingConsumed(path, consumedSet)) {
-              setRecordedFilePath(path);
-              foundRecording = path;
-              const exactDuration = await extractDurationFromAudio(path);
-              if (exactDuration && exactDuration > 0) {
-                authoritativeDuration = exactDuration;
-              }
-            } else {
-              setRecordedFilePath(null);
-            }
-          } else if (Platform.OS === 'android') {
-            await cancelNativeRecording();
-            setRecordedFilePath(null);
-          }
-
-          // Outcome decided: consume the CallLog row exactly once (also for a missed row)
-          if (callLogRowId !== null) await markCallLogRowConsumed(callLogRowId, endTime);
-
-          markCallSessionEnded(Date.now());
-
-          // CallLog unreadable: a found recording with a real duration is the evidence the call connected
-          if (callLogUnreadable && authoritativeDuration > 0) isConnected = true;
-
-          // Unified rule: duration > 0 -> CONNECTED, duration == 0 -> MISSED
-          const finalDuration = isConnected && authoritativeDuration > 0 ? authoritativeDuration : 0;
-          const finalStatus = finalDuration > 0 ? 'CONNECTED' : 'MISSED';
-
-          setCallDuration(finalDuration);
-          setCallStatusState(finalStatus);
-          // Real call times for "Save & Upload Log" (same choice as the mentor path: answered -> answer time,
-          // missed -> ring start)
-          reviewCallWindowRef.current = { start: wasOffhook ? startTime : ringStart, end: endTime };
-          setManualRecordingFile(null);
-          setPostCallNotes('');
-          setNextFollowupDate(null);
-
-          // Mentor path. isMentor was resolved from the cached role at RINGING; for everyone else this
-          // block is skipped and the modal opens exactly as before.
-          if (mentorSession?.isMentor) {
-            const matches = await mentorMatchDecision(mentorSession);
-            if (matches && matches.length > 0) {
-              mentorSession.callStartMs = wasOffhook ? startTime : ringStart;
-              mentorSession.callEndMs = endTime;
-              if (finalStatus === 'CONNECTED') {
-                mentorSession.window = { start: startTime, end: endTime, prevEnd: prevSessionEndMs, seconds: finalDuration };
-              }
-              // One file per call: drop a file already held by another call, reserve ours
-              if (foundRecording) {
-                const reserved = await getReservedRecordings(mentorSession.mobileCallId);
-                if (isRecordingConsumed(foundRecording, reserved)) {
-                  setRecordedFilePath(null);
-                } else {
-                  // Awaited: the reservation must be stored before endIncomingCall() below lets dialpad accept
-                  // recording events again, so a late native event for this file is rejected as "reserved"
-                  await reserveRecording(foundRecording, mentorSession.mobileCallId);
-                }
-              }
-              mentorRecordingRemovedRef.current = false;
-              setMentorMatches(matches);
-              setMentorStudentId(matches.length === 1 ? matches[0].id : null);
-              setMentorOutcome(finalStatus === 'CONNECTED' ? 'CALL_DONE' : 'NO_ANSWER');
-              setMentorNoMatchNote(null);
-              setMentorReview(mentorSession);
-              if (finalStatus === 'MISSED' && matches.length === 1) {
-                autoSaveMentorMissed(mentorSession, matches[0].id);
-              }
-            } else {
-              // No student of this mentor (or lookup failed): the current CRM flow handles the call
-              setMentorReview(null);
-              setMentorNoMatchNote(matches === null
-                ? "Couldn't look up your students (network), so this call is saved to the CRM call log, not to student feedback."
-                : 'No student of yours has this number, so this call is saved to the CRM call log, not to student feedback.');
-            }
-          }
-
-          // Show post-call review modal
-          setIsModalVisible(true);
-          // The incoming call's recording has been handled: dialpad may accept recording events again
-          endIncomingCall(incomingFlagTokenRef.current);
-        }
-        
-        // Reset tracking refs
-        isIncomingRef.current = false;
-        isOffhookRef.current = false;
-        callStartTimeRef.current = null;
-        ringStartTimeRef.current = null;
-        incomingPhoneRef.current = null;
+        })();
       }
     });
 
@@ -539,7 +613,6 @@ export default function GlobalCallListener() {
       unsubscribeMissed();
       appStateSub.remove();
       telephonyAppStateSub.remove();
-      stopTimer();
     };
   }, []);
 
@@ -576,56 +649,12 @@ export default function GlobalCallListener() {
     }
   };
 
-  const fetchLeadInfo = async (phone: string) => {
-    setLoadingLead(true);
-    setHasExplicitStageChange(false);
-    try {
-      // Clean phone to search
-      const cleanPhone = phone.replace(/\D/g, '').slice(-10); // get last 10 digits
-      const res = await client.get('/core/students/', { params: { search: cleanPhone } });
-      const data = res.data?.results || res.data || [];
-      
-      if (data.length > 0) {
-        setLeadInfo(data[0]); // match found!
-        const currentStage = data[0]?.lead_stage_id ?? data[0]?.lead_status;
-        setPipelineStatus(currentStage !== undefined && currentStage !== null ? String(currentStage) : '');
-      } else {
-        setLeadInfo(null); // Unknown caller
-        setPipelineStatus('');
-      }
-    } catch (err) {
-      console.log('Failed to find lead globally:', err);
-      setLeadInfo(null);
-      setPipelineStatus('');
-    } finally {
-      setLoadingLead(false);
-    }
-  };
-
-  const startTimer = () => {
-    stopTimer();
-    setCallDuration(0);
-    timerRef.current = setInterval(() => {
-      if (callStartTimeRef.current) {
-        setCallDuration(Math.max(0, Math.floor((Date.now() - callStartTimeRef.current) / 1000)));
-      } else {
-        setCallDuration(prev => prev + 1);
-      }
-    }, 1000);
-  };
-
-  const stopTimer = () => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  };
-
   const handleSaveCall = async () => {
-    if (isSubmitting) return;
+    const review = reviewRef.current;
+    if (isSubmitting || !review || !reviewOpenRef.current) return;   // never save without a call
     setIsSubmitting(true);
 
-    const mobileCallId = generateMobileCallId(displayPhone, 'INCOMING');
+    const mobileCallId = review.mobileCallId;
     
     // UNIFIED RULE:
     // duration > 0 -> CONNECTED
@@ -660,11 +689,10 @@ export default function GlobalCallListener() {
     let startTimeIso: string | undefined;
     let endTimeIso: string | undefined;
     if (await isSmartfloEnabledCached()) {
-      const { start: callStartMs, end: callEndMs } = reviewCallWindowRef.current;
-      if (callStartMs) startTimeIso = new Date(callStartMs).toISOString();
-      if (callEndMs) endTimeIso = new Date(callEndMs).toISOString();
-      if (startTimeIso) parameters.start_time = startTimeIso;
-      if (endTimeIso) parameters.end_time = endTimeIso;
+      startTimeIso = new Date(review.start).toISOString();
+      endTimeIso = new Date(review.end).toISOString();
+      parameters.start_time = startTimeIso;
+      parameters.end_time = endTimeIso;
     }
 
     let fileUriToUpload: string | null = null;
@@ -724,7 +752,7 @@ export default function GlobalCallListener() {
 
       // The follow-up reminder is now a server push ("Follow-up due", crm send_task_reminders)
 
-      resetModal();
+      resetModal(review);
     } catch (error: any) {
       console.warn('Failed to upload incoming call log online, queueing offline:', error?.response?.data || error);
       await queueOfflineCall({
@@ -746,7 +774,7 @@ export default function GlobalCallListener() {
         recordedFilePath: isConnected ? recordedFilePath : null
       });
       Alert.alert('Saved Offline', 'Call logged locally and will sync automatically.');
-      resetModal();
+      resetModal(review);
     } finally {
       setIsSubmitting(false);
     }
@@ -779,8 +807,11 @@ export default function GlobalCallListener() {
     });
   };
 
-  const resetModal = () => {
-    stopTimer();
+  // Closes the review on screen; never touches any other call's data. A save passes its own review, so that
+  // finishing after that review was dismissed does not close the next call's review.
+  const resetModal = (ofReview: CallReview | null = reviewRef.current) => {
+    if (!reviewOpenRef.current || reviewRef.current !== ofReview) return;
+    reviewOpenRef.current = false;
     setIsModalVisible(false);
     setPostCallNotes('');
     setPipelineStatus('');
@@ -792,17 +823,23 @@ export default function GlobalCallListener() {
     setDisplayPhone('');
     setCallDuration(0);
     setCallStatusState('MISSED');
-    reviewCallWindowRef.current = { start: null, end: null };
+    setLoadingLead(false);
     // Mentor-path state (always empty for sales users)
     setMentorReview(null);
     setMentorMatches([]);
     setMentorStudentId(null);
     setMentorNoMatchNote(null);
+
+    // Next call waiting for its review: opened once this screen has closed, so a double tap can't hit both
+    const next = reviewQueueRef.current.shift() || null;
+    reviewRef.current = next;
+    if (next) setTimeout(() => openReview(next), 600);
   };
 
   // ── Mentor review: Save / Dismiss ──
   const handleMentorSave = async () => {
     const s = mentorReview;
+    const review = reviewRef.current;
     if (isSubmitting || !s) return;
     const studentId = mentorStudentId;
     if (!studentId) {
@@ -836,7 +873,7 @@ export default function GlobalCallListener() {
       if (isRetryableError(e)) {
         await queueMentorIncomingFeedback({ mobileCallId: s.mobileCallId, studentId, userKey: s.userKey, payload, recording, lateRecording });
         Alert.alert('Saved offline', 'Call feedback saved on this phone and will sync automatically.');
-        resetModal();
+        resetModal(review);
       } else {
         Alert.alert('Could not save', describeApiError(e));   // stay on the modal so nothing is lost
       }
@@ -853,11 +890,11 @@ export default function GlobalCallListener() {
         if (isRetryableError(e)) {
           await queueMentorIncomingFeedback({ mobileCallId: s.mobileCallId, studentId, userKey: s.userKey, payload, recording, feedbackSaved: true });
           Alert.alert('✅ Saved', 'Call feedback saved. The recording will upload when the connection is back.');
-          resetModal();
+          resetModal(review);
         } else {
           // Feedback is saved; keep the modal so the same recording can be retried (both calls are idempotent)
           Alert.alert('Saved, recording failed', `Feedback saved, but the recording upload failed:\n${describeApiError(e)}`, [
-            { text: 'Close without recording', style: 'destructive', onPress: () => { releaseRecordingReservation({ mobileCallId: s.mobileCallId }); resetModal(); } },
+            { text: 'Close without recording', style: 'destructive', onPress: () => { releaseRecordingReservation({ mobileCallId: s.mobileCallId }); resetModal(review); } },
             { text: 'Retry upload', onPress: () => { handleMentorSave(); } },
           ]);
         }
@@ -874,7 +911,7 @@ export default function GlobalCallListener() {
     Alert.alert('✅ Saved', lateRecording
       ? "Call feedback saved. The phone's call recording will upload automatically when it's available."
       : 'Call feedback saved.');
-    resetModal();
+    resetModal(review);
   };
 
   // Answered call: nothing is saved. Missed call: the automatically saved row stays.
@@ -1283,7 +1320,7 @@ export default function GlobalCallListener() {
           )}
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.discardBtn} onPress={resetModal}>
+        <TouchableOpacity style={styles.discardBtn} onPress={() => resetModal()}>
           <Text style={styles.discardBtnText}>Dismiss</Text>
         </TouchableOpacity>
         </>)}

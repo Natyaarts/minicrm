@@ -4204,7 +4204,7 @@ export default function ModuleDetailScreen() {
                       <TouchableOpacity onPress={() => router.push(`/lead-details?leadId=${lead.id}`)}>
                         <FontAwesome5 name="eye" size={12} color="#718096" />
                       </TouchableOpacity>
-                      <SmartfloCallButton leadId={lead.id} compact />
+                      <SmartfloCallButton leadId={lead.id} leadPhone={lead.phone} compact />
                       <TouchableOpacity onPress={() => router.push(`/dialpad?leadId=${lead.id}&phone=${lead.phone}`)}>
                         <FontAwesome5 name="phone" size={12} color="#718096" />
                       </TouchableOpacity>

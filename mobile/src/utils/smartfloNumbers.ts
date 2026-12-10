@@ -19,6 +19,13 @@ export const isSameNumber = (a?: string | null, b?: string | null): boolean => {
   return !!da && da === db;
 };
 
+/** Same last 10 digits; false unless both numbers have at least 10 digits. */
+export const isSameLast10 = (a?: string | null, b?: string | null): boolean => {
+  const da = String(a || '').replace(/\D/g, '');
+  const db = String(b || '').replace(/\D/g, '');
+  return da.length >= 10 && db.length >= 10 && da.slice(-10) === db.slice(-10);
+};
+
 export interface TelephonyConfig {
   enabled: boolean;
   did_number: string | null;
@@ -34,9 +41,9 @@ export const isSmartfloNumber = (config: TelephonyConfig | null | undefined, pho
 };
 
 /**
- * Ring-back expected after a successful click-to-call: Smartflo rings the salesperson's own phone, and the
+ * Ring-back expected after a click-to-call: Smartflo rings the salesperson's own phone, and the
  * number the phone shows for that leg is often NOT a Smartflo number but "+91" + the last 6 digits of the
- * lead's number (see backend telephony/guards.py). leadNumber may be '' (older backend).
+ * lead's number (see backend telephony/guards.py). leadNumber may be '' (not known yet).
  */
 export interface SmartfloExpectation {
   leadNumber: string;
@@ -44,8 +51,8 @@ export interface SmartfloExpectation {
   deadline: number; // epoch ms
 }
 
-/** How long after a successful click-to-call an incoming call counts as its ring-back. */
-export const RING_BACK_WINDOW_MS = 90_000;
+/** How long after tapping click-to-call an incoming call counts as its ring-back. */
+export const RING_BACK_WINDOW_MS = 120_000;
 
 /** '+91719073' / '+91 719073' -> '719073'; '' for anything that is not exactly "+91" + 6 digits. */
 export const truncatedTail = (raw?: string | null): string => {
@@ -56,7 +63,7 @@ export const truncatedTail = (raw?: string | null): string => {
 /**
  * True when `phone` (an incoming call that started ringing at `ringAtMs`) is the expected Smartflo ring-back:
  * Smartflo is enabled for this user, the call rang between the click-to-call request and the deadline, and
- * the number is a Smartflo number, the lead's full number, or "+91" + 6 digits that end the lead's number.
+ * the number is a Smartflo number, the lead's number (last 10 digits), or "+91" + 6 digits that end the lead's number.
  * An empty / hidden number never matches.
  */
 export const matchesExpectedRingBack = (
@@ -69,7 +76,7 @@ export const matchesExpectedRingBack = (
   if (!(ringAtMs <= expectation.deadline)) return false;
   if (typeof expectation.since === 'number' && ringAtMs < expectation.since) return false;
   if (isSmartfloNumber(config, phone)) return true;
-  if (isSameNumber(phone, expectation.leadNumber)) return true;
+  if (isSameLast10(phone, expectation.leadNumber)) return true;
   const tail = truncatedTail(phone);
   const lead = comparableDigits(expectation.leadNumber);
   return !!tail && !!lead && lead.endsWith(tail);
