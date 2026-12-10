@@ -23,6 +23,8 @@ class ClickToCallTests(TelephonyTestCase):
     def test_success_sends_documented_fields_with_salesperson_did(self):
         resp, req = self.start_click_to_call(ref_id='REF-9')
         self.assertEqual(resp.status_code, 202, resp.data)
+        # The app recognises the ring-back of this call by the lead's number
+        self.assertEqual(resp.data['customer_number'], '+919876543210')
         method, url = req.call_args.args
         kwargs = req.call_args.kwargs
         self.assertEqual(method, 'POST')
@@ -42,6 +44,15 @@ class ClickToCallTests(TelephonyTestCase):
         self.assertEqual(call.did_number, '+918041110001')
         # Nothing reaches the sales reports until Smartflo confirms the lead was dialled
         self.assertEqual(LeadInteraction.objects.count(), 0)
+
+    def test_slow_reply_is_pending_and_still_returns_the_lead_number(self):
+        import requests
+        self.client.force_authenticate(user=self.sales)
+        with mock.patch('telephony.client.requests.request', side_effect=requests.exceptions.ReadTimeout('slow')):
+            resp = self.client.post(C2C, {'lead_id': self.lead.pk}, format='json')
+        self.assertEqual(resp.status_code, 202, resp.data)
+        self.assertEqual(resp.data['status'], 'pending')
+        self.assertEqual(resp.data['customer_number'], '+919876543210')
 
     def test_agent_mobile_used_when_no_agent_id(self):
         self.agent.smartflo_agent_id = ''

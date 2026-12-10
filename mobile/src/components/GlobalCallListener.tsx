@@ -12,7 +12,17 @@ import {
 import * as DocumentPicker from 'expo-document-picker';
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import IncomingLeadPopup from './IncomingLeadPopup';
-import { isSmartfloAgentCall, refreshTelephonyConfig } from '../api/telephony';
+import {
+  claimExpectedSmartfloCall, isSmartfloAgentCall, isSmartfloEnabledCached, refreshTelephonyConfig, wasRecognisedSmartfloCall,
+} from '../api/telephony';
+
+/**
+ * The expected ring-back of this salesperson's own click-to-call (see claimExpectedSmartfloCall), or the
+ * same call recognised moments ago by another handler. ringAtMs: when the call started ringing (default
+ * now). False for everyone without Smartflo enabled, so mentors and other users are never affected.
+ */
+const isSmartfloRingBack = async (phone?: string | null, ringAtMs?: number | null): Promise<boolean> =>
+  (await wasRecognisedSmartfloCall(phone)) || (await claimExpectedSmartfloCall(phone, ringAtMs ?? undefined));
 
 // Mentor review outcomes (same values as dialpad.tsx FEEDBACK_STATUSES / StudentFeedback.STATUS_CHOICES)
 const MENTOR_FEEDBACK_STATUSES = [
@@ -105,6 +115,8 @@ export default function GlobalCallListener() {
   const callStartTimeRef = useRef<number | null>(null);
   // When the phone started ringing: CallLog.DATE of an incoming call is the ring start, not the answer time
   const ringStartTimeRef = useRef<number | null>(null);
+  // Start / end (epoch ms) of the call shown in the review screen
+  const reviewCallWindowRef = useRef<{ start: number | null; end: number | null }>({ start: null, end: null });
   const timerRef = useRef<NodeJS.Timeout | null>(null);
 
   // ── Mentor path (incoming calls saved as StudentFeedback) ──
@@ -183,6 +195,25 @@ export default function GlobalCallListener() {
     }
   };
 
+  // An incoming call turned out to be a Smartflo call (logged by the webhook): drop the phone-side tracking
+  // started for it, so it gets no timer, ringing banner, phone recording, review screen or call-log row.
+  const abandonPhoneTracking = async () => {
+    stopTimer();
+    setShowRingingBanner(false);
+    bannerAnim.setValue(-120);
+    if (Platform.OS === 'android') await cancelNativeRecording();
+    // Session boundary: this call's phone recording must never be attached to a later call
+    markCallSessionEnded(Date.now());
+    if (mentorSessionRef.current) mentorSessionRef.current.ended = true;
+    endIncomingCall(incomingFlagTokenRef.current);
+    isIncomingRef.current = false;
+    isOffhookRef.current = false;
+    incomingPhoneRef.current = null;
+    callStartTimeRef.current = null;
+    ringStartTimeRef.current = null;
+    setRecordedFilePath(null);
+  };
+
   useEffect(() => {
     fetchPipelineStages();
 
@@ -202,8 +233,9 @@ export default function GlobalCallListener() {
       console.log('GlobalCallListener Missed Call Event:', event);
       const phone = event.phoneNumber;
       if (!phone) return;
-      // Smartflo call: the webhook logs it (and pushes "Missed call" to the salesperson)
-      if (smartfloCallRef.current || await isSmartfloAgentCall(phone)) return;
+      // Smartflo call: the webhook logs it (and pushes "Missed call" to the salesperson). Includes the ring-back
+      // of a click-to-call shown as "+91" + 6 digits (the ringing handler has usually claimed it already).
+      if (smartfloCallRef.current || await isSmartfloAgentCall(phone) || await isSmartfloRingBack(phone)) return;
 
       // Mentor with exactly one matching student: this call is saved as StudentFeedback by the IDLE handler,
       // never as a CRM interaction. Everyone else continues below unchanged, including a mentor with no match
@@ -269,9 +301,11 @@ export default function GlobalCallListener() {
       const { state, phoneNumber } = event;
 
       if (state === 'RINGING') {
-        if (await isSmartfloAgentCall(phoneNumber)) {
+        if (await isSmartfloAgentCall(phoneNumber) || await isSmartfloRingBack(phoneNumber)) {
           // Smartflo leg (click-to-call ringing this agent, or a lead calling back): pop-up only, no phone logging
           smartfloCallRef.current = true;
+          // An earlier RINGING broadcast of this call (number not known yet) may have started phone tracking
+          if (isIncomingRef.current) await abandonPhoneTracking();
           setSmartfloPopup('ringing');
           return;
         }
@@ -355,6 +389,14 @@ export default function GlobalCallListener() {
           useNativeDriver: true,
         }).start(() => setShowRingingBanner(false));
 
+        if (isIncomingRef.current && await isSmartfloRingBack(incomingPhoneRef.current || displayPhone, ringStartTimeRef.current)) {
+          // Ring-back of a click-to-call that started ringing before the click-to-call reply arrived (so the
+          // RINGING check could not know it yet): logged by the webhook, so no recording and no review screen
+          await abandonPhoneTracking();
+          setSmartfloPopup('ended');
+          return;
+        }
+
         if (isIncomingRef.current) {
           const mentorSession = mentorSessionRef.current;
           if (mentorSession) mentorSession.ended = true;
@@ -431,6 +473,9 @@ export default function GlobalCallListener() {
 
           setCallDuration(finalDuration);
           setCallStatusState(finalStatus);
+          // Real call times for "Save & Upload Log" (same choice as the mentor path: answered -> answer time,
+          // missed -> ring start)
+          reviewCallWindowRef.current = { start: wasOffhook ? startTime : ringStart, end: endTime };
           setManualRecordingFile(null);
           setPostCallNotes('');
           setNextFollowupDate(null);
@@ -609,6 +654,18 @@ export default function GlobalCallListener() {
     if (nextFollowupDate && leadInfo?.id) {
       parameters.next_followup_date = nextFollowupDate.toISOString();
     }
+    // Smartflo users only: the real call times (as dialpad.tsx sends them), so the server can tell the phone's
+    // copy of a Smartflo call from a real call even when Save is tapped late or the row syncs from the offline
+    // queue later. Everyone else posts exactly as before.
+    let startTimeIso: string | undefined;
+    let endTimeIso: string | undefined;
+    if (await isSmartfloEnabledCached()) {
+      const { start: callStartMs, end: callEndMs } = reviewCallWindowRef.current;
+      if (callStartMs) startTimeIso = new Date(callStartMs).toISOString();
+      if (callEndMs) endTimeIso = new Date(callEndMs).toISOString();
+      if (startTimeIso) parameters.start_time = startTimeIso;
+      if (endTimeIso) parameters.end_time = endTimeIso;
+    }
 
     let fileUriToUpload: string | null = null;
     let mimeType = 'audio/m4a';
@@ -639,9 +696,17 @@ export default function GlobalCallListener() {
       // 1. Post lightweight metadata to create the interaction record promptly (< 200ms)
       const res = await client.post('/crm/interactions/', parameters);
       const serverInteractionId = res.data?.id;
+      // The server recognised this, by its number, as the phone's copy of a Smartflo call: the webhook already has
+      // the call and Smartflo's own recording, so the phone's recording is not uploaded (the server would drop
+      // it). A duplicate matched only by time (hidden number) keeps its recording: the server says so explicitly.
+      const isSmartfloDuplicate = res.data?.skip_recording_upload === true;
 
       // 2. If there is an audio recording, kick off asynchronous background upload
-      if (fileUriToUpload && serverInteractionId) {
+      if (isSmartfloDuplicate) {
+        // This call's file: never let the background matcher attach it to another call
+        if (fileUriToUpload) await markRecordingConsumed(fileUriToUpload).catch(() => {});
+        Alert.alert('✅ Saved', 'This was a Smartflo call: it is already logged with its Smartflo recording.');
+      } else if (fileUriToUpload && serverInteractionId) {
         uploadCallRecordingAsync({
           interactionId: serverInteractionId,
           mobileCallId,
@@ -675,6 +740,9 @@ export default function GlobalCallListener() {
           : (isConnected ? `Incoming Call from ${displayPhone} (CONNECTED, ${formatDuration(callDuration)})` : `Missed Incoming Call from ${displayPhone}`),
         pipeline_status: hasExplicitStageChange && pipelineStatus ? String(pipelineStatus) : undefined,
         next_followup_date: nextFollowupDate?.toISOString(),
+        // Smartflo users only (undefined otherwise): syncPendingCalls posts them when present
+        start_time: startTimeIso,
+        end_time: endTimeIso,
         recordedFilePath: isConnected ? recordedFilePath : null
       });
       Alert.alert('Saved Offline', 'Call logged locally and will sync automatically.');
@@ -724,6 +792,7 @@ export default function GlobalCallListener() {
     setDisplayPhone('');
     setCallDuration(0);
     setCallStatusState('MISSED');
+    reviewCallWindowRef.current = { start: null, end: null };
     // Mentor-path state (always empty for sales users)
     setMentorReview(null);
     setMentorMatches([]);

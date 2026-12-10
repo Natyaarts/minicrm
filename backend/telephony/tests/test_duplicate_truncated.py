@@ -1,11 +1,16 @@
 """
 Rule 2 of telephony/guards.py for what the phone app really logs for a Smartflo call: a number truncated to
 "+91" + last 6 digits of the customer's number, and a second Save of the same phone call with no number.
-Also the smartflo_mark_phone_duplicates cleanup command.
+Also the smartflo_mark_phone_duplicates cleanup command, and what a MOBILE_DUPLICATE row does with the phone's
+recording (never stored) and in the interaction lists (hidden, still reachable by id).
 """
 import datetime
+import shutil
+import struct
+import tempfile
 from io import StringIO
 
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import override_settings
 from django.utils import timezone
@@ -227,3 +232,186 @@ class MarkPhoneDuplicatesCommandTests(TelephonyTestCase):
         tomorrow = (timezone.localdate() + datetime.timedelta(days=1)).isoformat()
         self.assertIn('0 would be marked', self.run_cmd(since=tomorrow))
         self.assertIn('2 would be marked', self.run_cmd(agent=self.sales.username, since='2020-01-01'))
+
+
+_audio_seq = 0
+
+
+def m4a(seconds=21):
+    """Minimal M4A bytes (mvhd with this duration), unique per call so the cross-call audio hash check passes."""
+    global _audio_seq
+    _audio_seq += 1
+    mvhd = b'mvhd' + bytes(4) + bytes(8) + struct.pack('>II', 1000, seconds * 1000)
+    return SimpleUploadedFile(f'call_{_audio_seq}.m4a', b'ftypM4A ' + struct.pack('>I', _audio_seq) + mvhd,
+                              content_type='audio/m4a')
+
+
+class DuplicateRecordingAndListTests(TelephonyTestCase):
+    """The phone's copy of a Smartflo call: label returned, phone recording never stored, hidden in lists."""
+    c2c = TruncatedNumberDuplicateTests.c2c
+    inbound = TruncatedNumberDuplicateTests.inbound
+    phone_post = TruncatedNumberDuplicateTests.phone_post
+
+    def setUp(self):
+        super().setUp()
+        media = tempfile.mkdtemp(prefix='smartflo-dup-media-')
+        self.addCleanup(shutil.rmtree, media, ignore_errors=True)
+        media_override = override_settings(MEDIA_ROOT=media)
+        media_override.enable()
+        self.addCleanup(media_override.disable)
+
+    def post_with_audio(self, number, user=None, start=None, mobile_call_id=None, duration=21):
+        DuplicateRecordingAndListTests._seq = getattr(DuplicateRecordingAndListTests, '_seq', 0) + 1
+        payload = {'customer_number': number, 'caller_number': number, 'interaction_type': 'CALL',
+                   'call_direction': 'INCOMING', 'call_status': 'CONNECTED', 'call_duration': duration,
+                   'mobile_call_id': mobile_call_id or f'audio-{DuplicateRecordingAndListTests._seq}',
+                   'audio_recording': m4a(duration)}
+        if start is not None:
+            payload['start_time'] = iso(start)
+        self.client.force_authenticate(user=user or self.sales)
+        return self.client.post(INTERACTIONS, payload, format='multipart')
+
+    def patch_audio(self, row, user=None):
+        self.client.force_authenticate(user=user or self.sales)
+        return self.client.patch(f'{INTERACTIONS}{row.pk}/', {'audio_recording': m4a()}, format='multipart')
+
+    def list_ids(self, **params):
+        self.client.force_authenticate(user=self.sales)
+        resp = self.client.get(INTERACTIONS, params)
+        self.assertEqual(resp.status_code, 200, resp.data)
+        data = resp.data.get('results', resp.data) if isinstance(resp.data, dict) else resp.data
+        return {row['id'] for row in data}
+
+    # ── create ──
+    def test_duplicate_create_returns_label_and_stores_no_recording(self):
+        self.c2c(THENMOZHI_LEAD, ago(60))
+        resp = self.post_with_audio('+91719073', start=ago(55))
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['telephony_provider'], 'MOBILE_DUPLICATE')
+        self.assertIs(resp.data['skip_recording_upload'], True)
+        row = LeadInteraction.objects.get(pk=resp.data['id'])
+        self.assertFalse(row.audio_recording)
+        self.assertIsNone(row.audio_file_hash)
+        # The rest of the row is kept as before (status and duration from the phone)
+        self.assertEqual((row.call_status, row.call_duration), ('CONNECTED', 21))
+
+    def test_real_incoming_call_still_stores_its_recording(self):
+        self.c2c(THENMOZHI_LEAD, ago(60))
+        resp = self.post_with_audio('+919812300000', start=ago(55))   # another caller: a real call
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['telephony_provider'], 'MOBILE_APP')
+        self.assertIs(resp.data['skip_recording_upload'], False)
+        self.assertTrue(LeadInteraction.objects.get(pk=resp.data['id']).audio_recording)
+
+    def test_mentor_recording_unchanged(self):
+        self.c2c(THENMOZHI_LEAD, ago(60))
+        resp = self.post_with_audio('+91719073', user=self.mentor, start=ago(55))
+        self.assertEqual(resp.status_code, 201, resp.data)
+        self.assertEqual(resp.data['telephony_provider'], 'MOBILE_APP')
+        self.assertTrue(LeadInteraction.objects.get(pk=resp.data['id']).audio_recording)
+
+    def test_repeated_save_of_a_duplicate_does_not_attach_the_recording(self):
+        self.c2c(THENMOZHI_LEAD, ago(60))
+        first = self.phone_post('+91719073', start=ago(55))
+        self.assertEqual(first.telephony_provider, 'MOBILE_DUPLICATE')
+        resp = self.post_with_audio('+91719073', start=ago(55), mobile_call_id=first.mobile_call_id)
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['telephony_provider'], 'MOBILE_DUPLICATE')
+        self.assertIs(resp.data['skip_recording_upload'], True)
+        first.refresh_from_db()
+        self.assertFalse(first.audio_recording)
+
+    def test_full_lead_number_and_smartflo_number_duplicates_store_no_recording(self):
+        self.c2c(THENMOZHI_LEAD, ago(60))
+        for number in (THENMOZHI_LEAD, SALES_DID):   # rule 2 by the full number, rule 1 (Smartflo number)
+            resp = self.post_with_audio(number, start=ago(55))
+            self.assertEqual(resp.status_code, 201, resp.data)
+            self.assertEqual(resp.data['telephony_provider'], 'MOBILE_DUPLICATE', number)
+            self.assertIs(resp.data['skip_recording_upload'], True, number)
+            self.assertFalse(LeadInteraction.objects.get(pk=resp.data['id']).audio_recording, number)
+
+    # ── hidden / private number: labelled by time alone, may be a genuine call -> recording kept ──
+    def test_hidden_number_duplicate_keeps_its_recording(self):
+        self.c2c(THENMOZHI_LEAD, ago(60))
+        for number in ('', 'Unknown'):
+            resp = self.post_with_audio(number)
+            self.assertEqual(resp.status_code, 201, resp.data)
+            self.assertEqual(resp.data['telephony_provider'], 'MOBILE_DUPLICATE', number)  # still labelled
+            self.assertIs(resp.data['skip_recording_upload'], False, number)               # app uploads it
+            row = LeadInteraction.objects.get(pk=resp.data['id'])
+            self.assertTrue(row.audio_recording, number)
+            self.assertTrue(row.audio_file_hash, number)
+
+    def test_patch_recording_onto_hidden_number_duplicate_is_stored(self):
+        self.c2c(THENMOZHI_LEAD, ago(60))
+        row = self.phone_post('', duration=21)
+        self.assertEqual(row.telephony_provider, 'MOBILE_DUPLICATE')
+        resp = self.patch_audio(row)
+        self.assertEqual(resp.status_code, 200, resp.data)
+        row.refresh_from_db()
+        self.assertEqual(row.telephony_provider, 'MOBILE_DUPLICATE')
+        self.assertTrue(row.audio_recording)
+
+    # ── PATCH (background upload of older app versions) ──
+    def test_patch_recording_onto_duplicate_is_dropped(self):
+        self.c2c(THENMOZHI_LEAD, ago(60))
+        row = self.phone_post('+91719073', start=ago(55))
+        resp = self.patch_audio(row)
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['telephony_provider'], 'MOBILE_DUPLICATE')
+        row.refresh_from_db()
+        self.assertFalse(row.audio_recording)
+        self.assertEqual((row.call_status, row.call_duration), ('CONNECTED', 21))
+
+    def test_patch_recording_onto_phone_relabelled_after_webhook_is_dropped(self):
+        self.make_lead('Inbound', THENMOZHI_LEAD, assigned_to=self.sales)
+        row = self.phone_post('+91719073', start=ago(30), duration=25)
+        self.assertEqual(row.telephony_provider, 'MOBILE_APP')
+        self.inbound(THENMOZHI_LEAD, ago(35))   # webhook arrives later and relabels the phone row
+        resp = self.patch_audio(row)
+        self.assertEqual(resp.status_code, 200, resp.data)
+        row.refresh_from_db()
+        self.assertEqual(row.telephony_provider, 'MOBILE_DUPLICATE')
+        self.assertFalse(row.audio_recording)
+
+    def test_patch_recording_onto_real_call_still_stored(self):
+        row = self.phone_post('+919812300000', start=ago(55))
+        resp = self.patch_audio(row)
+        self.assertEqual(resp.status_code, 200, resp.data)
+        self.assertEqual(resp.data['telephony_provider'], 'MOBILE_APP')
+        row.refresh_from_db()
+        self.assertTrue(row.audio_recording)
+
+    # ── lists ──
+    def test_lists_hide_duplicates_but_the_row_stays_reachable(self):
+        self.c2c(THENMOZHI_LEAD, ago(60))
+        dup = self.phone_post('+91719073', start=ago(55))
+        real = self.phone_post('+919812300000', start=ago(30))
+        smartflo_row = LeadInteraction.objects.get(telephony_provider='SMARTFLO')
+        self.assertEqual(dup.telephony_provider, 'MOBILE_DUPLICATE')
+        self.assertIsNone(dup.student_id)
+
+        plain = self.list_ids()
+        self.assertNotIn(dup.pk, plain)
+        self.assertIn(real.pk, plain)
+        self.assertIn(smartflo_row.pk, plain)
+        unmatched = self.list_ids(student_id='unmatched')
+        self.assertNotIn(dup.pk, unmatched)
+        self.assertIn(real.pk, unmatched)
+        self.assertNotIn(dup.pk, self.list_ids(interaction_type='CALL', call_status='CONNECTED'))
+
+        self.client.force_authenticate(user=self.sales)
+        resp = self.client.get(f'{INTERACTIONS}{dup.pk}/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['telephony_provider'], 'MOBILE_DUPLICATE')
+        self.assertEqual(LeadInteraction.objects.filter(pk=dup.pk).count(), 1)  # kept, never deleted
+
+    # ── start_time from the review screen (the app now sends it for Smartflo users) ──
+    def test_late_save_matched_by_start_time(self):
+        call = self.c2c(THENMOZHI_LEAD, ago(15 * 60))
+        # A real click-to-call row is created when the call starts (the guard searches by created_at)
+        SmartfloCall.objects.filter(pk=call.pk).update(created_at=call.start_at)
+        # Save tapped ~15 minutes after the call: with the real start time it is still recognised ...
+        self.assertEqual(self.phone_post('+91719073', start=ago(15 * 60 - 5)).telephony_provider, 'MOBILE_DUPLICATE')
+        # ... without it the guard can only guess from the save time, and misses it (as before)
+        self.assertEqual(self.phone_post('+91719073').telephony_provider, 'MOBILE_APP')

@@ -16,6 +16,10 @@ const MOCKS = {
 export async function resolve(specifier, context, nextResolve) {
   if (MOCKS[specifier]) return { shortCircuit: true, url: MOCKS[specifier] };
   if (/(^|\/)api\/client(\.js)?$/.test(specifier)) return { shortCircuit: true, url: mock('client.mjs') };
+  // Modules inside src/api import the client as './client'
+  if (/^\.\/client(\.js)?$/.test(specifier) && /\/src\/api\/[^/]+$/.test(context.parentURL || '')) {
+    return { shortCircuit: true, url: mock('client.mjs') };
+  }
   if ((specifier.startsWith('./') || specifier.startsWith('../')) && !/\.[a-z]+$/i.test(specifier) && context.parentURL) {
     for (const ext of ['.ts', '.tsx', '.js']) {
       const url = new URL(specifier + ext, context.parentURL);

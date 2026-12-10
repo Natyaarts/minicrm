@@ -145,6 +145,24 @@ def mobile_call_provider(user, numbers, default, direction=None, when=None, dura
     return default
 
 
+def number_identifies_smartflo_call(agent_user, numbers, start=None, saved_at=None, duration=0):
+    """For a MOBILE_DUPLICATE phone row: True when its NUMBER itself ties it to a Smartflo call - a Smartflo
+    number (DID), the matched call's full customer number, or "+91" + 6 digits ending it. Only then is the
+    phone's recording dropped (Smartflo has its own). False for a blank / hidden number ("Unknown"): such a row
+    is labelled by time alone and may be a genuine call from a private number, so its recording is kept."""
+    numbers = [n for n in numbers if _digits(n)]
+    if not numbers:
+        return False
+    for did in TelephonyAgent.objects.values_list('did_number', flat=True):
+        if did and any(same_number(did, n) for n in numbers):
+            return True
+    if agent_user is None:
+        return False
+    # With a number, match_phone_row only matches by the same or a truncated number, never by time alone
+    call, _reason = match_phone_row(agent_user, numbers, start=start, saved_at=saved_at, duration=duration)
+    return call is not None
+
+
 def mark_mobile_duplicates(call):
     """Rule 2 for the phone-first order: relabel phone rows posted before this call's webhook.
     Returns the number of rows relabelled. Only touches the salesperson's own INCOMING phone-app rows."""

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, TextStyle, TouchableOpacity, ViewStyle } from 'react-native';
 import { FontAwesome5 } from '@expo/vector-icons';
-import { clickToCall, getTelephonyConfig, telephonyErrorMessage } from '../api/telephony';
+import { clickToCall, expectSmartfloRingBack, getTelephonyConfig, telephonyErrorMessage } from '../api/telephony';
 import type { TelephonyConfig } from '../utils/smartfloNumbers';
 
 /** GET /telephony/config/ as the app sees it; helper fields are only present for SUPER_ADMIN. */
@@ -76,7 +76,11 @@ export default function SmartfloCallButton({
     }
     setBusy(true);
     try {
+      const requestedAt = Date.now();
       const res = await clickToCall(leadId);
+      // Smartflo now rings this phone: tell the call listener to treat that ring-back as a Smartflo call
+      // (no phone recording, no review screen, no missed-call row; the webhook logs it)
+      await expectSmartfloRingBack(res?.data?.customer_number || '', requestedAt);
       if (res?.data?.status === 'pending') {
         // Smartflo replied slowly but is placing the call: not an error
         Alert.alert('Connecting…', 'Please answer your phone.');

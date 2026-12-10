@@ -102,9 +102,9 @@ class DuplicateSafetyNetTests(TelephonyTestCase):
         rows = timeline.get('results', timeline)
         self.assertEqual([r['telephony_provider'] for r in rows], ['SMARTFLO'])
         self.assertTrue(LeadInteraction.objects.filter(pk=dup.pk).exists())
-        # Other lists (e.g. the app's recording sync, which has no student_id) still return the row
+        # The plain list (no student_id, e.g. the app's call history and recording sync) hides it too
         listed = self.client.get('/api/crm/interactions/', {'interaction_type': 'CALL'}).data
-        self.assertIn(dup.pk, [r['id'] for r in listed.get('results', listed)])
+        self.assertNotIn(dup.pk, [r['id'] for r in listed.get('results', listed)])
 
     # ── must NOT be marked ──
     def test_outside_window_not_marked(self):

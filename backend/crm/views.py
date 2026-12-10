@@ -571,6 +571,10 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
                 if has_any_working_access(self.request.user, self.request):
                     scope_q = scope_q | Q(student_id__in=working_access_lead_ids(self.request.user))
                 queryset = queryset.filter(scope_q)
+        # Lists (plain call list, unmatched calls, lead timeline) hide the phone's copy of a Smartflo call:
+        # the row is kept and still reachable by id (retrieve / PATCH), display only
+        if getattr(self, 'action', None) == 'list':
+            queryset = queryset.exclude(telephony_provider='MOBILE_DUPLICATE')
         student_id = self.request.query_params.get('student_id', None)
         if student_id is not None:
             if str(student_id).lower() in ['null', 'none', 'unmatched', '0']:
@@ -683,6 +687,16 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
             )
         return None
 
+    @staticmethod
+    def _drops_phone_audio(provider, author, numbers, start=None, saved_at=None, duration=0):
+        """The phone's recording is not stored for a MOBILE_DUPLICATE row whose number ties it to the Smartflo
+        call (Smartflo number, the lead's full number, "+91" + 6 digits): Smartflo has its own recording. A row
+        labelled only by time (blank / hidden number) keeps it: it may be a genuine call from a private number."""
+        if provider != 'MOBILE_DUPLICATE':
+            return False
+        from telephony.guards import number_identifies_smartflo_call
+        return number_identifies_smartflo_call(author, numbers, start=start, saved_at=saved_at, duration=duration)
+
     def create(self, request, *args, **kwargs):
         mobile_call_id = request.data.get('mobile_call_id')
         provider_call_id = request.data.get('provider_call_id')
@@ -726,6 +740,14 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
                 existing.call_duration = max(0, new_dur)
 
             uploaded_audio = request.FILES.get('audio_recording')
+            # The phone's copy of a Smartflo call identified by its number stores no audio: Smartflo's own
+            # recording is on the SmartfloCall (see _drops_phone_audio)
+            drop_audio = self._drops_phone_audio(
+                existing.telephony_provider, existing.author,
+                [existing.customer_number, existing.caller_number, existing.receiver_number],
+                start=existing.start_time, saved_at=existing.date, duration=existing.call_duration)
+            if drop_audio:
+                uploaded_audio = None
             if uploaded_audio and (existing.call_status or '').upper() not in ['MISSED', 'REJECTED', 'UNANSWERED', 'FAILED']:
                 existing.audio_recording = uploaded_audio
 
@@ -746,7 +768,9 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
                 existing.notes = request.data.get('notes')
             existing.save()
             serializer = self.get_serializer(existing)
-            return Response(serializer.data, status=status.HTTP_200_OK)
+            data = serializer.data
+            data['skip_recording_upload'] = drop_audio  # the app uploads no recording for this row
+            return Response(data, status=status.HTTP_200_OK)
 
         # Extract parameters
         student_id = request.data.get('student')
@@ -830,12 +854,21 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
 
         # Smartflo: the phone's copy of a call to/from the salesperson's own Smartflo number is kept but
         # marked MOBILE_DUPLICATE (the webhook logs the real call). Unchanged unless SMARTFLO_ENABLED.
+        from django.utils import timezone
         from telephony.guards import mobile_call_provider
         telephony_provider = mobile_call_provider(
             request.user, [customer_number, caller_number, receiver_number],
             request.data.get('telephony_provider', 'MOBILE_APP'),
             direction=call_direction, when=request.data.get('start_time'), duration=dur_int,
         )
+        # Not stored when the number ties the row to the Smartflo call: the webhook's SmartfloCall already holds
+        # Smartflo's recording. A blank / hidden number keeps its audio (may be a genuine private-number call).
+        # skip_recording_upload in the response tells the app not to upload the file at all.
+        drop_audio = self._drops_phone_audio(
+            telephony_provider, request.user, [customer_number, caller_number, receiver_number],
+            start=request.data.get('start_time'), saved_at=timezone.now(), duration=dur_int)
+        if drop_audio:
+            audio_file = None
 
         # Guaranteed persistence - Call is created FIRST
         interaction = LeadInteraction.objects.create(
@@ -883,7 +916,9 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
                 )
 
         serializer = self.get_serializer(interaction)
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
+        data = serializer.data
+        data['skip_recording_upload'] = drop_audio  # the app uploads no recording for this row
+        return Response(data, status=status.HTTP_201_CREATED)
 
     def partial_update(self, request, *args, **kwargs):
         return self.update(request, *args, **kwargs)
@@ -902,7 +937,14 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
             and (instance.call_duration or 0) > 0
             and bool(instance.audio_recording or instance.recording_url)
         )
-        
+        # The phone's copy of a Smartflo call identified by its number stores no audio (older apps still upload
+        # it): the file is dropped, the rest of the request applies as before. Blank / hidden numbers keep it.
+        drop_audio = self._drops_phone_audio(
+            instance.telephony_provider, instance.author,
+            [instance.customer_number, instance.caller_number, instance.receiver_number],
+            start=instance.start_time, saved_at=instance.date, duration=instance.call_duration)
+        uploaded_audio = None if drop_audio else request.FILES.get('audio_recording')
+
         raw_status = request.data.get('call_status')
         if raw_status:
             # Do not downgrade an already connected interaction with a genuine recording
@@ -929,13 +971,13 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
                 # Do not accept audio recording for unconnected calls
             else:
                 instance.call_status = 'CONNECTED'
-                if request.FILES.get('audio_recording'):
-                    instance.audio_recording = request.FILES.get('audio_recording')
+                if uploaded_audio:
+                    instance.audio_recording = uploaded_audio
                 if request.data.get('recording_url'):
                     instance.recording_url = request.data.get('recording_url')
         else:
-            if request.FILES.get('audio_recording'):
-                instance.audio_recording = request.FILES.get('audio_recording')
+            if uploaded_audio:
+                instance.audio_recording = uploaded_audio
             if request.data.get('recording_url'):
                 instance.recording_url = request.data.get('recording_url')
 

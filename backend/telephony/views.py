@@ -126,6 +126,7 @@ class ClickToCallView(APIView):
                            call.pk, exc)
             return Response({
                 'call_id': call.pk,
+                'customer_number': destination,  # the app recognises the ring-back of this call by it
                 'status': 'pending',
                 'message': 'Call is being connected. Please answer the incoming call.',
             }, status=status.HTTP_202_ACCEPTED)
@@ -143,6 +144,7 @@ class ClickToCallView(APIView):
         return Response({
             'call_id': call.pk,
             'ref_id': call.ref_id,
+            'customer_number': destination,  # the app recognises the ring-back of this call by it
             'status': call.status,
             'message': 'Your phone will ring first. Answer it to be connected to the lead.',
         }, status=status.HTTP_202_ACCEPTED)
