@@ -1865,6 +1865,9 @@ const CRMCampaigns = ({ onLeadClick }) => {
                                         <th className="px-6 py-4 font-semibold">Lead Name & ID</th>
                                         <th className="px-6 py-4 font-semibold">Contact Info</th>
                                         <th className="px-6 py-4 font-semibold">Assigned To</th>
+                                        {selectedStageFilter === 'DUPLICATE' && (
+                                            <th className="px-6 py-4 font-semibold">Original Assigned To</th>
+                                        )}
                                         <th className="px-6 py-4 font-semibold">Status</th>
                                         <th className="px-6 py-4 font-semibold">Available time</th>
                                         <th className="px-6 py-4 font-semibold cursor-pointer group" onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}>
@@ -1924,6 +1927,17 @@ const CRMCampaigns = ({ onLeadClick }) => {
                                                         <span className={`text-xs italic ${isDuplicate ? 'text-red-600/70 font-semibold' : 'text-slate-400'}`}>Unassigned</span>
                                                     )}
                                                 </td>
+                                                {selectedStageFilter === 'DUPLICATE' && (
+                                                    <td className="px-6 py-4">
+                                                        {lead.original_assigned_bde ? (
+                                                            <span className="inline-flex items-center px-2 py-1 rounded-md text-xs font-medium bg-blue-50 text-blue-700 border border-blue-100">
+                                                                {lead.original_assigned_bde}
+                                                            </span>
+                                                        ) : (
+                                                            <span className={`text-xs italic ${isDuplicate ? 'text-red-600/70 font-semibold' : 'text-slate-400'}`}>Not Available</span>
+                                                        )}
+                                                    </td>
+                                                )}
                                                 <td className="px-6 py-4">
                                                     {(() => {
                                                         const displayStatus = isDuplicate ? 'DUPLICATE' : (
@@ -1983,7 +1997,7 @@ const CRMCampaigns = ({ onLeadClick }) => {
                                         );
                                     })}
                                     {sortedLeads.length === 0 && (
-                                        <tr><td colSpan="7" className="px-6 py-8 text-center text-slate-500">No leads found</td></tr>
+                                        <tr><td colSpan={selectedStageFilter === 'DUPLICATE' ? 9 : 7} className="px-6 py-8 text-center text-slate-500">No leads found</td></tr>
                                     )}
                                 </tbody>
                             </table>

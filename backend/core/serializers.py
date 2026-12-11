@@ -420,17 +420,44 @@ class StudentSerializer(serializers.ModelSerializer):
             return original.campaign.name
         return None
 
+    def _find_related_lead_owner(self, obj):
+        """
+        Owner of another active, non-duplicate lead for the same person, for a duplicate whose linked original
+        gives no owner: a sibling (same duplicate_of) first, then a phone match, then an email match. Oldest lead
+        first, with the same normalization as crm.services.deduplication.lookup_existing_student().
+        """
+        from crm.services.deduplication import _get_phone_variants, normalize_lead_email, normalize_lead_phone
+
+        owned_leads = (
+            Student.objects.filter(is_active=True, assigned_to__isnull=False)
+            .exclude(lead_status__iexact='DUPLICATE')
+            .select_related('assigned_to')
+            .order_by('id')
+        )
+        lead = None
+        if obj.duplicate_of_id:
+            lead = owned_leads.filter(duplicate_of_id=obj.duplicate_of_id).first()
+        if not lead:
+            phone_variants = _get_phone_variants(normalize_lead_phone(obj.mobile))
+            if phone_variants:
+                lead = owned_leads.filter(mobile__in=phone_variants).first()
+        if not lead:
+            clean_email = normalize_lead_email(obj.email)
+            if clean_email:
+                lead = owned_leads.filter(email__iexact=clean_email).first()
+        return lead.assigned_to if lead else None
+
     def get_original_assigned_bde(self, obj):
         if (getattr(obj, 'lead_status', '') or '').upper() != 'DUPLICATE':
             return None
         original = self._get_original_lead(obj)
-        if not original:
-            return None
         assignee = getattr(original, 'assigned_to', None)
         if not assignee and hasattr(original, 'task_items'):
             task_item = original.task_items.select_related('assigned_to', 'task__assigned_to').order_by('-id').first()
             if task_item:
                 assignee = task_item.assigned_to or (task_item.task.assigned_to if task_item.task else None)
+        if not assignee:
+            assignee = self._find_related_lead_owner(obj)
         if assignee:
             return f"{assignee.first_name} {assignee.last_name}".strip() or assignee.username
         return None
