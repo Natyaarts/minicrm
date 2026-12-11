@@ -20,6 +20,12 @@ class PhoneStateReceiver : BroadcastReceiver() {
         if (intent.action == TelephonyManager.ACTION_PHONE_STATE_CHANGED) {
             val state = intent.getStringExtra(TelephonyManager.EXTRA_STATE)
             val incomingNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
+            // A new call starts ringing (also a second one during a call): forget the previous caller, so a
+            // hidden number stays empty. Not on a repeated RINGING of the same call: Android sends one
+            // broadcast with the number and one without, in either order.
+            if (state == TelephonyManager.EXTRA_STATE_RINGING && lastState != TelephonyManager.EXTRA_STATE_RINGING) {
+                ringingNumber = null
+            }
             if (!incomingNumber.isNullOrEmpty()) {
                 ringingNumber = incomingNumber
             }
@@ -79,6 +85,11 @@ class PhoneStateReceiver : BroadcastReceiver() {
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }
+            }
+
+            // Call over (its events above already have the number): never carry it over to the next call
+            if (state == TelephonyManager.EXTRA_STATE_IDLE) {
+                ringingNumber = null
             }
         }
     }

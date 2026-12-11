@@ -652,8 +652,11 @@ export const queueOfflineCall = async (callData: any) => {
       callData.mobile_call_id = generateMobileCallId(callData.customer_number || callData.phoneNumber, callData.call_direction);
     }
 
-    // Deduplicate by mobile_call_id in queue
-    const exists = queue.some((item: any) => item.mobile_call_id === callData.mobile_call_id);
+    // Deduplicate by mobile_call_id in queue. The review of an auto-saved missed call replaces its queued row
+    // (it has the same data plus the user's notes)
+    const queuedAt = queue.findIndex((item: any) => item.mobile_call_id === callData.mobile_call_id);
+    if (queuedAt >= 0 && callData.auto_saved_missed) queue.splice(queuedAt, 1);
+    const exists = queuedAt >= 0 && !callData.auto_saved_missed;
     if (!exists) {
       if (callData.recordedFilePath && Number(callData.call_duration || 0) > 0 && (callData.call_status || '').toUpperCase() === 'CONNECTED') {
         // Reserved now, consumed once the call (with its recording) is synced
@@ -670,6 +673,59 @@ export const queueOfflineCall = async (callData: any) => {
     console.error('[SyncManager] Failed to queue offline call:', err);
   }
 };
+
+/** Removes a call from the offline queue (it has been saved online meanwhile). */
+export const removeQueuedCall = async (mobileCallId: string) => {
+  try {
+    const rawQueue = await AsyncStorage.getItem(PENDING_CALLS_STORAGE_KEY);
+    const queue = rawQueue ? JSON.parse(rawQueue) : [];
+    const rest = queue.filter((item: any) => item.mobile_call_id !== mobileCallId);
+    if (rest.length !== queue.length) await AsyncStorage.setItem(PENDING_CALLS_STORAGE_KEY, JSON.stringify(rest));
+  } catch (err) {
+    console.error('[SyncManager] Failed to remove queued call:', err);
+  }
+};
+
+/**
+ * The review of a missed call that was already auto-saved is posted with the same mobile_call_id. The server
+ * then updates that row's notes but ignores the stage and the follow-up date, so they are saved here through
+ * their own existing endpoints. Returns what the server refused; throws on a network / server error (retry).
+ */
+export const saveAutoSavedReviewExtras = async (interactionId: number, review: {
+  student?: any; student_name?: string; pipeline_status?: string; next_followup_date?: string; notes?: string;
+}): Promise<string[]> => {
+  const refused: string[] = [];
+  const orRefused = async (what: string, request: Promise<any>) => {
+    try {
+      await request;
+    } catch (e: any) {
+      const status = Number(e?.response?.status || 0);
+      if (status < 400 || status >= 500 || status === 429) throw e;   // worth retrying
+      console.warn(`[SyncManager] ${what} of a missed call refused (${status})`);
+      refused.push(what);
+    }
+  };
+  if (review.pipeline_status) {
+    await orRefused('lead stage', client.patch(`/crm/interactions/${interactionId}/`, { pipeline_status: review.pipeline_status }));
+  }
+  // Last, so a retry after a failure above never adds a second task
+  if (review.next_followup_date && review.student) {
+    const userId = Number(await getCurrentUserKey());
+    await orRefused('follow-up', client.post('/crm/tasks/', {
+      title: `Follow-up: ${review.student_name || `Student #${review.student}`}`,
+      student: Number(review.student),
+      ...(userId > 0 ? { assigned_to: userId } : {}),
+      task_type: 'CALL',
+      status: 'PENDING',
+      due_date: review.next_followup_date,
+      notes: review.notes || 'Follow-up from previous call interaction.',
+    }));
+  }
+  return refused;
+};
+
+export const refusedExtrasMessage = (refused: string[]) =>
+  `The call and notes are saved, but the ${refused.join(' and ')} could not be saved. Please update it on the lead.`;
 
 /**
  * Syncs any pending calls stored in the local offline queue to the CRM backend.
@@ -760,6 +816,11 @@ export const syncPendingCalls = async () => {
             }
             continue;
           }
+        }
+        // 200 = the auto-saved row was already on the server (201 = created now, with everything)
+        if (item.auto_saved_missed && res?.status === 200 && res.data?.id) {
+          const refused = await saveAutoSavedReviewExtras(res.data.id, item);
+          if (refused.length > 0) Alert.alert('Saved', refusedExtrasMessage(refused));
         }
         console.log(`[SyncManager] Successfully synced offline call: ${item.mobile_call_id}`);
 

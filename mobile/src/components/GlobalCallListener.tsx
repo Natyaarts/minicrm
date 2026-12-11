@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, Modal, TextInput, Platform, ScrollView, Alert, ActivityIndicator, Animated, AppState } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { listenToCallState, listenToMissedCalls, startNativeRecording, stopNativeRecording, cancelNativeRecording, findRecentRecordingInMappedFolder, markCallSessionEnded, getLastCallSessionEndTimeMs, waitForCallLogEntry, markCallLogRowConsumed, extractDurationFromAudio } from '../utils/CallManager';
-import { generateMobileCallId, queueOfflineCall, markRecordingConsumed, getConsumedRecordings, isRecordingConsumed, uploadCallRecordingAsync, reserveRecording, releaseRecordingReservation, getReservedRecordings, queuePendingMentorRecording, queueMentorIncomingFeedback, syncMentorIncomingFeedback } from '../utils/SyncManager';
+import { generateMobileCallId, queueOfflineCall, removeQueuedCall, saveAutoSavedReviewExtras, refusedExtrasMessage, markRecordingConsumed, getConsumedRecordings, isRecordingConsumed, uploadCallRecordingAsync, reserveRecording, releaseRecordingReservation, getReservedRecordings, queuePendingMentorRecording, queueMentorIncomingFeedback, syncMentorIncomingFeedback } from '../utils/SyncManager';
 import client from '../api/client';
 import { addStudentFeedback, uploadFeedbackRecording } from '../api/mentors';
 import {
@@ -49,6 +49,8 @@ interface MentorCallSession {
 
 /** One incoming phone call, from its first RINGING. Nothing here is shared with any other call. */
 interface IncomingCall extends TrackedCall {
+  mobileCallId: string;         // CRM id of this call: the auto-saved missed row and the review's Save share it
+  autoSaved: Promise<boolean>;  // set by the missed-call event: whether it saved (or queued) a CRM row
   // End of the previous call session when this call rang: the floor for its CallLog row and recording search
   sessionFloorMs: number;
   // Set by the RINGING check: logged by the Smartflo webhook, so the phone does not track it
@@ -62,7 +64,7 @@ interface IncomingCall extends TrackedCall {
 
 /** An ended call waiting for, or shown in, the Incoming Call Review. */
 interface CallReview {
-  mobileCallId: string;
+  call: IncomingCall;
   phone: string;
   duration: number;
   status: 'CONNECTED' | 'MISSED';
@@ -132,6 +134,8 @@ export default function GlobalCallListener() {
   // Every incoming call keeps its own data (see incomingCallTracker)
   const callTrackerRef = useRef(createCallTracker<IncomingCall>((base) => ({
     ...base,
+    mobileCallId: generateMobileCallId(base.phone, 'INCOMING'),
+    autoSaved: Promise.resolve(false),
     sessionFloorMs: Math.max(getLastCallSessionEndTimeMs(), lastIncomingEndRef.current),
     smartflo: false,
     checked: Promise.resolve(),
@@ -389,7 +393,7 @@ export default function GlobalCallListener() {
     const finalStatus: 'CONNECTED' | 'MISSED' = finalDuration > 0 ? 'CONNECTED' : 'MISSED';
 
     const review: CallReview = {
-      mobileCallId: generateMobileCallId(phone, 'INCOMING'),
+      call,
       phone,
       duration: finalDuration,
       status: finalStatus,
@@ -493,18 +497,15 @@ export default function GlobalCallListener() {
       if (next === 'active') refreshTelephonyConfig().catch(() => {});
     });
 
-    const unsubscribeMissed = listenToMissedCalls(async (event) => {
-      console.log('GlobalCallListener Missed Call Event:', event);
-      const phone = event.phoneNumber;
-      if (!phone) return;
+    // Saves a missed call to the CRM now; resolves to whether it saved (or queued) a row
+    const autoSaveMissed = async (phone: string, call: IncomingCall | null): Promise<boolean> => {
       // Smartflo call: the webhook logs it (and pushes "Missed call" to the salesperson). Includes the ring-back
       // of a click-to-call. Sent right after the call's IDLE, so the call's own record knows.
-      const call = Date.now() - lastIncomingEndRef.current < 5000 ? callTrackerRef.current.newest() : null;
       if (call) {
         await call.checked;
-        if (await call.smartfloAtEnd) return;
+        if (await call.smartfloAtEnd) return false;
       }
-      if (await isSmartfloAgentCall(phone) || await claimExpectedSmartfloCall(phone, call?.ringStartMs)) return;
+      if (await isSmartfloAgentCall(phone) || await claimExpectedSmartfloCall(phone, call?.ringStartMs)) return false;
 
       // Mentor with exactly one matching student: this call is saved as StudentFeedback by the IDLE handler,
       // never as a CRM interaction. Everyone else continues below unchanged, including a mentor with no match
@@ -514,10 +515,10 @@ export default function GlobalCallListener() {
       if (mentorSession?.isMentor) {
         // Waits for a lookup still in progress (max MENTOR_LOOKUP_WAIT_MS); same result as the IDLE handler
         const matches = await mentorMatchDecision(mentorSession);
-        if (matches && matches.length === 1) return;
+        if (matches && matches.length === 1) return false;
       }
 
-      const mobileCallId = generateMobileCallId(phone, 'INCOMING');
+      const mobileCallId = call?.mobileCallId || generateMobileCallId(phone, 'INCOMING');
       let student = null;
 
       try {
@@ -563,6 +564,20 @@ export default function GlobalCallListener() {
           notes: `Missed incoming call from ${phone}`
         });
       }
+      return true;
+    };
+
+    const unsubscribeMissed = listenToMissedCalls((event) => {
+      console.log('GlobalCallListener Missed Call Event:', event);
+      const phone = event.phoneNumber;
+      if (!phone) return;
+      // Sent right after the call's IDLE
+      const call = Date.now() - lastIncomingEndRef.current < 5000 ? callTrackerRef.current.newest() : null;
+      const saving = autoSaveMissed(phone, call).catch((e) => {
+        console.warn('[GlobalCallListener] missed call save failed:', e);
+        return false;
+      });
+      if (call) call.autoSaved = saving;
     });
 
     // Android can send each state more than once per call; the tracker ignores the repeats
@@ -654,8 +669,12 @@ export default function GlobalCallListener() {
     if (isSubmitting || !review || !reviewOpenRef.current) return;   // never save without a call
     setIsSubmitting(true);
 
-    const mobileCallId = review.mobileCallId;
-    
+    const mobileCallId = review.call.mobileCallId;
+    // Missed call already auto-saved under this id: the same row is updated. Waits for a save still running, so
+    // that its standard text can't arrive later and replace the user's notes.
+    const autoSaved = await review.call.autoSaved;
+    const studentName = leadInfo ? `${leadInfo.first_name || ''} ${leadInfo.last_name || ''}`.trim() : '';
+
     // UNIFIED RULE:
     // duration > 0 -> CONNECTED
     // duration == 0 -> MISSED
@@ -729,8 +748,19 @@ export default function GlobalCallListener() {
       // it). A duplicate matched only by time (hidden number) keeps its recording: the server says so explicitly.
       const isSmartfloDuplicate = res.data?.skip_recording_upload === true;
 
+      let refused: string[] = [];
+      if (autoSaved) {
+        await removeQueuedCall(mobileCallId);   // the auto-save was offline: its row is on the server now
+        // 200 = the auto-saved row was updated (201 = created now, with everything)
+        if (res.status === 200 && serverInteractionId) {
+          refused = await saveAutoSavedReviewExtras(serverInteractionId, { ...parameters, student_name: studentName });
+        }
+      }
+
       // 2. If there is an audio recording, kick off asynchronous background upload
-      if (isSmartfloDuplicate) {
+      if (refused.length > 0) {
+        Alert.alert('✅ Saved', refusedExtrasMessage(refused));
+      } else if (isSmartfloDuplicate) {
         // This call's file: never let the background matcher attach it to another call
         if (fileUriToUpload) await markRecordingConsumed(fileUriToUpload).catch(() => {});
         Alert.alert('✅ Saved', 'This was a Smartflo call: it is already logged with its Smartflo recording.');
@@ -771,7 +801,10 @@ export default function GlobalCallListener() {
         // Smartflo users only (undefined otherwise): syncPendingCalls posts them when present
         start_time: startTimeIso,
         end_time: endTimeIso,
-        recordedFilePath: isConnected ? recordedFilePath : null
+        recordedFilePath: isConnected ? recordedFilePath : null,
+        // Replaces the auto-saved row if that is still queued; also makes the sync save stage and follow-up
+        auto_saved_missed: autoSaved || undefined,
+        student_name: studentName || undefined,
       });
       Alert.alert('Saved Offline', 'Call logged locally and will sync automatically.');
       resetModal(review);
