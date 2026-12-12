@@ -1,6 +1,7 @@
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import Layout from './components/Layout';
 import PrivateRoute from './components/PrivateRoute';
+import AccessRoute from './components/AccessRoute';
 import Dashboard from './pages/Dashboard';
 import SalesModule from './pages/SalesModule';
 import MentorModule from './pages/MentorModule';
@@ -70,13 +71,14 @@ function App() {
           <Route path="/academic-coordinator" element={<AcademicCoordinatorModule />} />
           <Route path="/teacher" element={<TeacherModule />} />
           <Route path="/courses" element={<CoursesModule />} />
-          <Route path="/admin" element={<AdminModule />} />
-          <Route path="/crm/builder" element={<AdminModule />} />
-          <Route path="/users" element={<UsersModule />} />
-          <Route path="/admin/smartflo-agents" element={<PrivateRoute allowedRoles={['SUPER_ADMIN']}><SmartfloAgentsModule /></PrivateRoute>} />
+          {/* Admin routes: same rule as the Sidebar menu (src/auth/access.js) */}
+          <Route path="/admin" element={<AccessRoute path="/admin"><AdminModule /></AccessRoute>} />
+          <Route path="/crm/builder" element={<AccessRoute path="/crm/builder"><AdminModule /></AccessRoute>} />
+          <Route path="/users" element={<AccessRoute path="/users"><UsersModule /></AccessRoute>} />
+          <Route path="/admin/smartflo-agents" element={<AccessRoute path="/admin/smartflo-agents"><SmartfloAgentsModule /></AccessRoute>} />
           <Route path="/analytics" element={<AnalyticsModule />} />
           <Route path="/calendar" element={<CalendarModule />} />
-          <Route path="/finance" element={<FinanceModule />} />
+          <Route path="/finance" element={<AccessRoute path="/finance"><FinanceModule /></AccessRoute>} />
         </Route>
       </Routes>
     </Router>

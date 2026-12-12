@@ -19,6 +19,7 @@ import { router } from 'expo-router';
 import { loginUser } from '../src/api/auth';
 import { FontAwesome5 } from '@expo/vector-icons';
 import { enterApp } from '../src/utils/appEntry';
+import { bootstrapSession } from '../src/auth/userClaims';
 
 const { height, width } = Dimensions.get('window');
 
@@ -33,11 +34,11 @@ export default function LoginScreen() {
     const checkToken = async () => {
       try {
         const token = await AsyncStorage.getItem('userToken');
-        const userInfo = await AsyncStorage.getItem('userInfo');
-        if (token && token.trim() && userInfo) {
-          // Already signed in: go straight into the app. (tabs)/_layout.tsx verifies the token with
-          // /auth/me/, and a 401 there brings the user back here through client.js.
-          if (isMounted) await enterApp();
+        if (token && token.trim()) {
+          // Already signed in: verify the signed user claims (re-fetching /auth/me/ when online) before
+          // going into the app. Rejected or expired sessions are cleared and stay here.
+          const session = await bootstrapSession();
+          if (session === 'ok' && isMounted) await enterApp();
           return;
         } else {
           // No valid token: clean up any orphaned userInfo and remain on login

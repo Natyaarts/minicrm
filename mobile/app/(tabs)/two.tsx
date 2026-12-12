@@ -10,6 +10,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { getStudents } from '../../src/api/sales';
 import { Audio } from 'expo-av';
 import client from '../../src/api/client';
+import { loadVerifiedUserAndRefresh } from '../../src/auth/userClaims';
 import SmartfloCallButton, { useSmartfloConfig } from '../../src/components/SmartfloCallButton';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -300,25 +301,8 @@ export default function SalesScreen() {
 
   const loadUser = async () => {
     try {
-      const cached = await AsyncStorage.getItem('userInfo');
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          if (parsed && (parsed.role || parsed.username)) {
-            setUser(parsed);
-          }
-        } catch (parseErr) {
-          console.warn('[SalesScreen] Failed to parse cached userInfo:', parseErr);
-        }
-      }
-      const token = await AsyncStorage.getItem('userToken');
-      if (token) {
-        const res = await client.get('/auth/me/');
-        if (res.data && res.data.role && (res.data.username || res.data.id)) {
-          setUser(res.data);
-          await AsyncStorage.setItem('userInfo', JSON.stringify(res.data));
-        }
-      }
+      // Stored verified user first, then /auth/me/ (signed claims verified; tampered data logs out)
+      await loadVerifiedUserAndRefresh(setUser);
     } catch (e) {
       console.log('[SalesScreen] Failed to refresh user details from API, keeping cached state:', e);
     } finally {

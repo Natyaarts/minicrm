@@ -188,3 +188,46 @@ dependencies {
         implementation jscFlavor
     }
 }
+
+// Signed user claims: block RELEASE builds (bundleRelease / assembleRelease / EAS) while the production
+// public key is missing from src/auth/userClaimsKeys.js. Such an app would log every user out.
+// Debug builds are not affected (they also trust the dev-only key under __DEV__).
+def checkUserClaimsProductionKey = tasks.register("checkUserClaimsProductionKey") {
+    def keysFile = new File(projectRoot, "src/auth/userClaimsKeys.js")
+    inputs.file(keysFile)
+    doLast {
+        def text = keysFile.getText("UTF-8")
+        int start = text.indexOf("// >>> PRODUCTION PUBLIC KEYS >>>")
+        int end = text.indexOf("// <<< PRODUCTION PUBLIC KEYS <<<")
+        def problems = []
+        if (start < 0 || end < start) {
+            problems << "production key markers not found"
+        } else {
+            def block = text.substring(start, end)
+            if (block.contains("__PASTE_PRODUCTION_PUBLIC_KEY__")) {
+                problems << "placeholder __PASTE_PRODUCTION_PUBLIC_KEY__ is still present"
+            }
+            def code = block.readLines().findAll { !it.trim().startsWith("//") }.join("\n")
+            def matcher = (code =~ /kid:\s*'([^']+)'\s*,\s*pem:\s*`([^`]+)`/)
+            int found = 0
+            while (matcher.find()) {
+                found++
+                def kid = matcher.group(1)
+                def der = matcher.group(2).replaceAll(/-----[^-]+-----|\s/, "").decodeBase64()
+                def fingerprint = java.security.MessageDigest.getInstance("SHA-256").digest(der).encodeHex().toString().substring(0, 16)
+                if (fingerprint != kid) {
+                    problems << "key ${kid}: kid does not match the key fingerprint ${fingerprint}"
+                }
+            }
+            if (found == 0) {
+                problems << "no production public key entry"
+            }
+        }
+        if (problems) {
+            throw new GradleException("\n\nBUILD BLOCKED: the production public key for signed user claims is not set.\n" +
+                problems.collect { "  - ${it}" }.join("\n") +
+                "\nPaste the server's public key into mobile/src/auth/userClaimsKeys.js (PRODUCTION PUBLIC KEYS).\n")
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn checkUserClaimsProductionKey }

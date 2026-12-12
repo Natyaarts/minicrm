@@ -11,6 +11,8 @@ const MOCKS = {
   'expo-file-system': mock('expo-file-system.mjs'),
   'expo-file-system/legacy': mock('expo-file-system.mjs'),
   '@react-native-async-storage/async-storage': mock('async-storage.mjs'),
+  'expo-router': mock('expo-router.mjs'),
+  'react-native-get-random-values': mock('empty.mjs'),
 };
 
 export async function resolve(specifier, context, nextResolve) {

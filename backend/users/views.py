@@ -15,6 +15,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from .login_crypto import (
     CredentialPayloadError, EncryptedFieldsMixin, extract_sensitive_fields, issue_nonce, public_key_info,
 )
+from .user_claims import add_user_claims
 
 User = get_user_model()
 
@@ -71,11 +72,13 @@ class LoginView(views.APIView):
             ttl = get_token_ttl()
             ttl_seconds = int(ttl.total_seconds()) if ttl is not None else None
 
-            return Response({
+            user_data = serializer.data
+            # user_claims: signed copy of the user's role/permissions for the clients' integrity check only
+            return Response(add_user_claims({
                 'token': token.key,
-                'user': serializer.data,
+                'user': user_data,
                 'expires_in': ttl_seconds
-            })
+            }, user_data))
         return Response({'error': 'Invalid Credentials'}, status=status.HTTP_400_BAD_REQUEST)
 
 class LogoutView(views.APIView):
@@ -149,7 +152,9 @@ class UserDetailView(views.APIView):
 
     def get(self, request):
         serializer = UserSerializer(request.user, context={'request': request})
-        return Response(serializer.data)
+        user_data = serializer.data
+        # Plain fields unchanged (older apps keep working) plus the signed user_claims
+        return Response(add_user_claims(dict(user_data), user_data))
 
 class UserViewSet(EncryptedFieldsMixin, viewsets.ModelViewSet):
     serializer_class = UserSerializer

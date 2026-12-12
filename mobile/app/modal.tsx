@@ -5,6 +5,7 @@ import { FontAwesome5 } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import client from '../src/api/client';
+import { loadVerifiedUser, refreshUserFromServer } from '../src/auth/userClaims';
 import { logoutUser } from '../src/api/auth';
 
 export default function ProfileScreen() {
@@ -18,27 +19,16 @@ export default function ProfileScreen() {
 
   const fetchUser = async () => {
     try {
-      const userData = await AsyncStorage.getItem('userInfo');
-      if (userData) {
-        try {
-          const parsed = JSON.parse(userData);
-          if (parsed && (parsed.role || parsed.username)) {
-            setUser(parsed);
-          }
-        } catch (parseErr) {
-          console.warn('[ProfileScreen] Failed to parse cached userInfo:', parseErr);
-        }
-      }
+      // Stored verified user (signed claims; tampered data logs out)
+      const cached = await loadVerifiedUser();
+      if (cached) setUser(cached);
 
       // Refresh latest profile info from server if token is present
       const token = await AsyncStorage.getItem('userToken');
       if (token) {
         try {
-          const res = await client.get('/auth/me/');
-          if (res.data && res.data.role && (res.data.username || res.data.id)) {
-            setUser(res.data);
-            await AsyncStorage.setItem('userInfo', JSON.stringify(res.data));
-          }
+          const fresh = await refreshUserFromServer();
+          if (fresh) setUser(fresh);
         } catch (apiErr) {
           console.log('[ProfileScreen] Failed to refresh user profile from server, keeping cached profile:', apiErr);
         }

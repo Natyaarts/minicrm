@@ -7,6 +7,7 @@ import { useColorScheme } from '@/components/useColorScheme';
 import Colors from '@/constants/Colors';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import client from '../../src/api/client';
+import { loadVerifiedUserAndRefresh } from '../../src/auth/userClaims';
 
 export default function MenuHubScreen() {
   const router = useRouter();
@@ -21,25 +22,8 @@ export default function MenuHubScreen() {
 
   const loadUser = async () => {
     try {
-      const cached = await AsyncStorage.getItem('userInfo');
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          if (parsed && (parsed.role || parsed.username)) {
-            setUser(parsed);
-          }
-        } catch (parseErr) {
-          console.warn('[MenuHubScreen] Failed to parse cached userInfo:', parseErr);
-        }
-      }
-      const token = await AsyncStorage.getItem('userToken');
-      if (token) {
-        const res = await client.get('/auth/me/');
-        if (res.data && res.data.role && (res.data.username || res.data.id)) {
-          setUser(res.data);
-          await AsyncStorage.setItem('userInfo', JSON.stringify(res.data));
-        }
-      }
+      // Stored verified user first, then /auth/me/ (signed claims verified; tampered data logs out)
+      await loadVerifiedUserAndRefresh(setUser);
     } catch (err) {
       console.log('[MenuHubScreen] Failed to refresh user details from API, keeping cached state:', err);
     }

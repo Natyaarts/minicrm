@@ -31,6 +31,7 @@ import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { useAuth } from '../context/AuthContext';
 import { motion, AnimatePresence } from 'framer-motion';
+import { checkPermission as canSee, ADMIN_ROUTES } from '../auth/access';
 
 const sidebarSections = [
     {
@@ -60,7 +61,7 @@ const sidebarSections = [
             { icon: PieChart, label: 'Call Analytics', path: '/crm/analytics', module: 'CRM_CALL_ANALYTICS' },
             { icon: GraduationCap, label: 'Mentor Module', path: '/mentor', module: 'MENTOR' },
             { icon: UserSquare2, label: 'Student Portal', path: '/student', module: 'STUDENT' },
-            { icon: Sparkles, label: 'App Creator', path: '/crm/builder', module: 'ADMIN' },
+            { icon: Sparkles, ...ADMIN_ROUTES['/crm/builder'] },
         ]
     },
     {
@@ -82,9 +83,9 @@ const sidebarSections = [
         title: 'Administrative',
         module: 'ADMIN',
         items: [
-            { icon: UserCircle, label: 'Staff Directory', path: '/users', module: 'STAFF_DIRECTORY' },
-            { icon: Wallet, label: 'Finance Manager', path: '/finance', module: 'ADMIN' },
-            { icon: PhoneCall, label: 'Smartflo Agents', path: '/admin/smartflo-agents', module: 'ADMIN', superAdminOnly: true },
+            { icon: UserCircle, ...ADMIN_ROUTES['/users'] },
+            { icon: Wallet, ...ADMIN_ROUTES['/finance'] },
+            { icon: PhoneCall, ...ADMIN_ROUTES['/admin/smartflo-agents'] },
         ]
     }
 ];
@@ -106,46 +107,8 @@ function Sidebar({ isMobileMenuOpen, setIsMobileMenuOpen }) {
     const displayName = user ? (user.first_name ? `${user.first_name} ${user.last_name} ` : user.username) : 'Guest';
     const userRole = user?.role || 'User';
 
-    const checkPermission = (item) => {
-        if (!user) return false;
-        if (item.superAdminOnly) return user.role === 'SUPER_ADMIN';
-        if (['SUPER_ADMIN', 'ADMIN'].includes(user.role) || user.is_superuser) return true;
-        if (user.role === 'TEAM_LEAD' && (item.module === 'SALES' || item.module?.startsWith('CRM_'))) return true;
-        if (item.label === 'Dashboard' && user.role === 'STUDENT') return false;
-        if (item.label === 'Teacher Module' && user.role === 'TEACHER') return true;
-        if (item.label === 'Teacher Module' && user.role !== 'SUPER_ADMIN') return false;
-        
-        if (item.label === 'Mentor Module' && user.role === 'MENTOR') return true;
-        
-        // Allow Employees to see relevant HRMS modules
-        const employeeModules = ['Workforce Hub', 'Attendance', 'Leave Management', 'Tasks', 'Performance Reviews', 'Payroll', 'Asset Management', 'Employee Lifecycle'];
-        if (employeeModules.includes(item.label) && user.role === 'EMPLOYEE') return true;
-
-        const isSalesRole = ['SALES', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD'].includes(user.role);
-        const isManager = ['SUPER_ADMIN', 'ADMIN', 'TEAM_LEAD', 'SALES_HEAD', 'SALES_MANAGER', 'MANAGER', 'SALES_LEAD'].includes(user.role) || user.is_manager;
-
-        // Restrict manager-only CRM modules (Campaigns & Team Reports) for non-manager users
-        const managerOnlyCrmModuleKeys = ['CRM_CAMPAIGNS', 'CRM_REPORTS'];
-        if (managerOnlyCrmModuleKeys.includes(item.module)) {
-            if (!isManager) return false;
-            const explicitPerm = user.permissions?.[item.module];
-            if (explicitPerm !== undefined) return explicitPerm.view === true;
-            return isSalesRole;
-        }
-
-        // Allow BDE Executives (SALES) and Sales Managers access to core CRM modules
-        const bdeCrmModuleKeys = ['SALES', 'CRM_DASHBOARD', 'CRM_PIPELINE', 'CRM_LEADS_TABLE', 'CRM_TASKS', 'CRM_CALL_ANALYTICS'];
-        if (isSalesRole && bdeCrmModuleKeys.includes(item.module)) {
-            const explicitPerm = user.permissions?.[item.module];
-            if (explicitPerm !== undefined) return explicitPerm.view === true;
-            return true;
-        }
-
-        if (item.module === 'COMMON') return true;
-
-        const modulePerms = user.permissions?.[item.module];
-        return modulePerms?.view === true;
-    };
+    // Shared with the route guard (src/auth/access.js)
+    const checkPermission = (item) => canSee(user, item);
 
     return (
         <>

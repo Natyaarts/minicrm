@@ -420,3 +420,12 @@ LOGIN_RSA_PRIVATE_KEY_PATH = os.getenv('LOGIN_RSA_PRIVATE_KEY_PATH')
 LOGIN_NONCE_TTL = int(os.getenv('LOGIN_NONCE_TTL', '60'))
 # Accept plain-text passwords from clients that don't encrypt yet. Keep False except during a dated rollout window.
 LOGIN_ALLOW_PLAINTEXT = os.getenv('LOGIN_ALLOW_PLAINTEXT', 'False') == 'True'
+
+# -----------------------------------------------------------------------
+# Signed user claims (RS256), see users/user_claims.py. Frontend integrity only: the backend never
+# reads the claims back; it keeps loading the user and role from the database on every request.
+# -----------------------------------------------------------------------
+# Single-line base64 of the claims private key PEM. A different key from the login-encryption key.
+USER_CLAIMS_PRIVATE_KEY = os.getenv('USER_CLAIMS_PRIVATE_KEY', '')
+# Optional JWT kid. Leave unset in production (the key fingerprint is used); local dev uses "dev-1".
+USER_CLAIMS_KID = os.getenv('USER_CLAIMS_KID', '')

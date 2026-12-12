@@ -12,6 +12,7 @@ import * as Sharing from 'expo-sharing';
 import * as WebBrowser from 'expo-web-browser';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import client from '../src/api/client';
+import { loadVerifiedUserAndRefresh } from '../src/auth/userClaims';
 import { encryptFields } from '../src/api/secureLogin';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { requestDefaultDialerRole, checkIsDefaultDialer } from '../src/utils/CallManager';
@@ -323,25 +324,8 @@ export default function ModuleDetailScreen() {
 
   const loadUser = async () => {
     try {
-      const cached = await AsyncStorage.getItem('userInfo');
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          if (parsed && (parsed.role || parsed.username)) {
-            setUser(parsed);
-          }
-        } catch (parseErr) {
-          console.warn('[ModuleScreen] Failed to parse cached userInfo:', parseErr);
-        }
-      }
-      const token = await AsyncStorage.getItem('userToken');
-      if (token) {
-        const res = await client.get('/auth/me/');
-        if (res.data && res.data.role && (res.data.username || res.data.id)) {
-          setUser(res.data);
-          await AsyncStorage.setItem('userInfo', JSON.stringify(res.data));
-        }
-      }
+      // Stored verified user first, then /auth/me/ (signed claims verified; tampered data logs out)
+      await loadVerifiedUserAndRefresh(setUser);
     } catch (err) {
       console.log('[ModuleScreen] Failed to refresh user details from API, keeping cached state:', err);
     }

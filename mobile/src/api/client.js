@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import { handleSessionExpired } from './session';
+import { reportForbidden } from './forbidden';
 
 const getBaseUrl = () => {
   // Point to the live production server domain
@@ -74,6 +75,8 @@ client.interceptors.response.use(
       }
     } else if (status === 403) {
       console.warn(`[API Auth] 403 Forbidden received for endpoint: ${url}`);
+      // "Not authorised" + /auth/me/ refresh, throttled; silent for background requests (see forbidden.js)
+      reportForbidden(error.config);
     } else if (!error.response) {
       console.warn(`[API Network] Network/Connection failure for endpoint: ${url}`);
     }

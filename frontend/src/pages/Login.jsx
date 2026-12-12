@@ -7,7 +7,9 @@ function Login() {
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
     const [isLoading, setIsLoading] = useState(false);
-    const { login } = useAuth();
+    const { login, authNotice } = useAuth();
+    // e.g. "Session invalid, please log in again" after tampered user data was rejected
+    const message = error || authNotice;
     const navigate = useNavigate();
 
     const handleLogin = async (e) => {
@@ -59,9 +61,9 @@ function Login() {
                         <p className="text-slate-400 text-sm">Access your dashboard</p>
                     </div>
 
-                    {error && (
+                    {message && (
                         <div className="mb-6 p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-red-400 text-sm text-center">
-                            {error}
+                            {message}
                         </div>
                     )}
 
