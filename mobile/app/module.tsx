@@ -2959,11 +2959,11 @@ export default function ModuleDetailScreen() {
                 </TouchableOpacity>
 
                 <View style={styles.geoFenceCard}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: 'transparent' }}>
                       <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(229, 62, 62, 0.15)', alignItems: 'center', justifyContent: 'center', marginRight: 12 }}>
                         <FontAwesome5 name="map-marker-alt" size={14} color="#FC8181" />
                       </View>
-                      <View style={{ flex: 1 }}>
+                      <View style={{ flex: 1, backgroundColor: 'transparent' }}>
                         <Text style={styles.geoLabel}>GEO-FENCE STATUS</Text>
                         <Text style={styles.geoVal}>{geoStatus}</Text>
                       </View>
@@ -3081,7 +3081,7 @@ export default function ModuleDetailScreen() {
                       }
                     }}
                   >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent' }}>
                       <FontAwesome5 name="map-marker-alt" size={16} color="#FFFFFF" style={{ marginRight: 10 }} />
                       <Text style={styles.clockBtnText}>Use Current GPS Coordinates</Text>
                     </View>
@@ -3130,7 +3130,7 @@ export default function ModuleDetailScreen() {
               ) : (
                 <View style={styles.masterSheetCard}>
                   <View style={[styles.masterHeaderBar, { flexDirection: 'column', alignItems: 'stretch', gap: 12 }]}>
-                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'transparent' }}>
                       <Text style={styles.masterTitle}>{attTab === 'my' ? 'My Attendance Logs' : 'Master Attendance Sheet'}</Text>
                       {isAdmin && (
                         <TouchableOpacity style={styles.iconBtn} onPress={() => Alert.alert('Download', 'Attendance master sheet downloaded.')}>
@@ -3159,8 +3159,8 @@ export default function ModuleDetailScreen() {
                         const outTime = log.clock_out && log.date ? new Date(`${log.date}T${(log.clock_out || '').split('.')[0]}`).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }) : (log.clock_in ? 'Active' : '—');
                         return (
                           <View key={log.id || idx} style={{ backgroundColor: '#F7FAFC', borderRadius: 16, padding: 16, marginBottom: 12, borderWidth: 1, borderColor: '#E2E8F0' }}>
-                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                              <View>
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, backgroundColor: 'transparent' }}>
+                              <View style={{ backgroundColor: 'transparent' }}>
                                 <Text style={{ fontSize: 16, fontWeight: '700', color: '#1A202C' }}>{log.employee_name || 'Staff'}</Text>
                                 <Text style={{ fontSize: 13, color: '#718096', marginTop: 2 }}>{log.date || '—'}</Text>
                               </View>
@@ -3171,12 +3171,12 @@ export default function ModuleDetailScreen() {
                               </View>
                             </View>
                             <View style={{ flexDirection: 'row', justifyContent: 'space-between', backgroundColor: '#FFFFFF', borderRadius: 12, padding: 12 }}>
-                              <View style={{ flex: 1 }}>
+                              <View style={{ flex: 1, backgroundColor: 'transparent' }}>
                                 <Text style={{ fontSize: 11, color: '#A0AEC0', fontWeight: '700', marginBottom: 4 }}>PUNCH IN</Text>
                                 <Text style={{ fontSize: 14, fontWeight: '600', color: '#2D3748' }}>{inTime}</Text>
                               </View>
                               <View style={{ width: 1, backgroundColor: '#E2E8F0', marginHorizontal: 12 }} />
-                              <View style={{ flex: 1 }}>
+                              <View style={{ flex: 1, backgroundColor: 'transparent' }}>
                                 <Text style={{ fontSize: 11, color: '#A0AEC0', fontWeight: '700', marginBottom: 4 }}>PUNCH OUT</Text>
                                 <Text style={{ fontSize: 14, fontWeight: '600', color: '#2D3748' }}>{outTime}</Text>
                               </View>
