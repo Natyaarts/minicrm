@@ -10,8 +10,21 @@
 
 // >>> PRODUCTION PUBLIC KEYS >>>
 export const PRODUCTION_PUBLIC_KEYS = [
-  // __PASTE_PRODUCTION_PUBLIC_KEY__ : replace this line with the server's key, e.g.
-  // { kid: '0123456789abcdef', pem: `-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----` },
+  // Test/VAPT server (3.110.41.206.sslip.io), RSA-3072. kid = sha256(DER SPKI)[:16].
+  {
+    kid: 'af2797cc6c764f09',
+    pem: `-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA4s72c560apadu+NtuZ0K
+l6nxLqxF49AQ353W7FkSYGvi/tRsWwWuoCV/pNg/FCpQyZc3CCYWSdaaPR/pAww1
+z4k6H0S7CtL8alvQ6LUBA7Mo3Yb9x57KAL1IQ751qe95fGY94pZIctzPZiQchWEm
+6N7h4TyapsaKuyjM+ASl2XEvrlDHLmhh/tcoN2upL5mt4RjOq7xIqbpJ38YdOA62
+FqwMerp1NlnYGROjsatADlN9PclmL/VoxleOSqvVd99urJ+L+2XwJ7ZLh0wxs2Tx
+iQ1QcSHN/oLSmJ+9f6PKco9paHzDei2Gjj8ruO93zf3b6DPsJ+I/ZuHip5PYd78p
+zynsLJCjTxS7ezFGStxPiDpMeGpBnLflUNcdXm2KWZBnxKImKQPZi/Q1wbfKKHOW
+F6yeDLfXrGlxrxIHolCCWC7ZE9JSC2HDqWiO/3DuMHn1ziOSxQ/YSu7thqyPezoZ
+DQANsxxKBHnrG8cCHcljxHkAv98nb58bwqKgbOHu40lrAgMBAAE=
+-----END PUBLIC KEY-----`,
+  },
 ];
 // <<< PRODUCTION PUBLIC KEYS <<<
 
