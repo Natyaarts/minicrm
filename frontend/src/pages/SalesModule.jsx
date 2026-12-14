@@ -19,6 +19,7 @@ import SmartfloCallButton from '../components/SmartfloCallButton';
 import SmartfloInteractionBadge, { SmartfloRecordingPlayer } from '../components/SmartfloInteractionBadge';
 import TransferOwnershipOption from '../components/TransferOwnershipOption';
 import { canTransferLeadOwnership, confirmOwnershipTransfer } from '../utils/leadOwnership';
+import { istToday, shiftDays, presetRange } from '../components/mentor/mcaFormat';
 
 
 // UI Components
@@ -62,6 +63,43 @@ const TB_BTN = "inline-flex items-center justify-center gap-1.5 h-9 px-3.5 round
 const TB_SELECT = "h-9 w-full sm:w-[150px] min-w-0 truncate bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-700 pl-3 pr-8 outline-none hover:border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 cursor-pointer transition-colors";
 const TB_SELECT_ACTIVE = "!border-indigo-300 !bg-indigo-50 !text-indigo-700";
 const TB_CHIP = "inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors";
+const TB_DATE = "h-9 px-2 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-700 outline-none hover:border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100";
+
+// "Created date" presets for the leads table; the range is stored in the URL as start_date / end_date (IST days)
+const LEAD_DATE_PRESETS = [
+    { value: '', label: 'Any time' },
+    { value: 'today', label: 'Today' },
+    { value: 'yesterday', label: 'Yesterday' },
+    { value: 'last_7_days', label: 'Last 7 days' },
+    { value: 'this_month', label: 'This month' },
+    { value: 'last_month', label: 'Last month' },
+    { value: 'custom', label: 'Custom' },
+];
+
+const leadDatePresetRange = (preset) => {
+    const today = istToday();
+    switch (preset) {
+        case 'today': return presetRange('today');
+        case 'yesterday': { const y = shiftDays(today, -1); return { start_date: y, end_date: y }; }
+        case 'last_7_days': return presetRange('7d');
+        case 'this_month': return presetRange('month');
+        case 'last_month': {
+            const end = shiftDays(`${today.slice(0, 8)}01`, -1);
+            return { start_date: `${end.slice(0, 8)}01`, end_date: end };
+        }
+        default: return null;
+    }
+};
+
+// The preset whose range equals the URL dates, else 'custom' ('' when no dates)
+const leadDatePresetFor = (start, end) => {
+    if (!start && !end) return '';
+    const match = LEAD_DATE_PRESETS.find(p => {
+        const r = leadDatePresetRange(p.value);
+        return r && r.start_date === start && r.end_date === end;
+    });
+    return match ? match.value : 'custom';
+};
 
 const SalesModule = () => {
     const { user: authUser } = useAuth();
@@ -579,6 +617,33 @@ const SalesModule = () => {
     const [isTrashView, setIsTrashView] = useState(false);
     const [hideConverted, setHideConverted] = useState(true);
     const [salesSectionFilter, setSalesSectionFilter] = useState('');
+    // Last option picked in the Created date control. 'custom' keeps the From / To inputs shown while dates are
+    // empty or match a preset; a preset is kept while its range still equals the URL (e.g. This month vs Today on the 1st).
+    const [datePresetChoice, setDatePresetChoice] = useState('');
+    const urlStartDate = searchParams.get('start_date') || '';
+    const urlEndDate = searchParams.get('end_date') || '';
+    const choiceRange = leadDatePresetRange(datePresetChoice);
+    const leadDatePreset = datePresetChoice === 'custom'
+        ? 'custom'
+        : (choiceRange && choiceRange.start_date === urlStartDate && choiceRange.end_date === urlEndDate)
+            ? datePresetChoice
+            : leadDatePresetFor(urlStartDate, urlEndDate);
+
+    const setLeadDateParams = (start, end) => {
+        const newParams = new URLSearchParams(searchParams);
+        if (start) newParams.set('start_date', start); else newParams.delete('start_date');
+        if (end) newParams.set('end_date', end); else newParams.delete('end_date');
+        setSearchParams(newParams);
+        setStudentPage(1);
+    };
+
+    const handleLeadDatePresetChange = (e) => {
+        const value = e.target.value;
+        setDatePresetChoice(value);
+        if (value === 'custom') return;
+        const range = leadDatePresetRange(value);
+        setLeadDateParams(range ? range.start_date : '', range ? range.end_date : '');
+    };
     const [editingStudent, setEditingStudent] = useState(null);
     const [editFormData, setEditFormData] = useState({});
     // Working access (open task on someone else's lead): only status and notes may be edited
@@ -1675,7 +1740,7 @@ const SalesModule = () => {
                             </div>
 
                             {/* Row 2: Filters (left) | View toggles (right) */}
-                            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2">
+                            <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-2">
                                 {/* Filters */}
                                 <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 min-w-0">
                                     <select value={selectedProgram} onChange={handleProgramChange} className={`${TB_SELECT} ${selectedProgram ? TB_SELECT_ACTIVE : ''}`}>
@@ -1736,7 +1801,44 @@ const SalesModule = () => {
                                         </select>
                                     )}
 
-                                    {(selectedProgram || selectedSubProgram || selectedCourse || selectedCampaignFilter || selectedStageFilter || selectedAssigneeFilter || selectedContactedFilter || searchTerm || searchParams.get('start_date') || searchParams.get('end_date') || (salesSectionFilter && salesSectionFilter !== 'ALL')) && (
+                                    <select
+                                        value={leadDatePreset}
+                                        onChange={handleLeadDatePresetChange}
+                                        title="Created date"
+                                        className={`${TB_SELECT} ${leadDatePreset ? TB_SELECT_ACTIVE : ''}`}
+                                    >
+                                        {LEAD_DATE_PRESETS.map(p => (
+                                            <option key={p.value || 'any'} value={p.value}>
+                                                {p.value ? p.label : 'Created: Any time'}
+                                            </option>
+                                        ))}
+                                    </select>
+
+                                    {leadDatePreset === 'custom' && (
+                                        <div className="col-span-2 sm:col-span-1 flex items-center gap-1.5">
+                                            <input
+                                                type="date"
+                                                title="Created from"
+                                                aria-label="Created from"
+                                                max={urlEndDate || undefined}
+                                                className={TB_DATE}
+                                                value={urlStartDate}
+                                                onChange={(e) => setLeadDateParams(e.target.value, urlEndDate)}
+                                            />
+                                            <span className="text-xs text-slate-400">to</span>
+                                            <input
+                                                type="date"
+                                                title="Created to"
+                                                aria-label="Created to"
+                                                min={urlStartDate || undefined}
+                                                className={TB_DATE}
+                                                value={urlEndDate}
+                                                onChange={(e) => setLeadDateParams(urlStartDate, e.target.value)}
+                                            />
+                                        </div>
+                                    )}
+
+                                    {(selectedProgram || selectedSubProgram || selectedCourse || selectedCampaignFilter || selectedStageFilter || selectedAssigneeFilter || selectedContactedFilter || searchTerm || searchParams.get('start_date') || searchParams.get('end_date') || datePresetChoice === 'custom' || (salesSectionFilter && salesSectionFilter !== 'ALL')) && (
                                         <button
                                             onClick={() => {
                                                 setSelectedProgram('');
@@ -1750,6 +1852,7 @@ const SalesModule = () => {
                                                 setSelectedContactedFilter('');
                                                 setSalesSectionFilter('');
                                                 setSearchTerm('');
+                                                setDatePresetChoice('');
                                                 const newParams = new URLSearchParams(searchParams);
                                                 newParams.delete('program');
                                                 newParams.delete('p');
@@ -1801,45 +1904,6 @@ const SalesModule = () => {
                                     </button>
                                 </div>
                             </div>
-
-                            {/* Duplicate date range (only in Duplicates view) */}
-                            {selectedStageFilter === 'DUPLICATE' && (
-                                <div className="flex flex-wrap items-center gap-2 text-xs">
-                                    <span className="font-semibold text-rose-700">Duplicate date range:</span>
-                                    {['start_date', 'end_date'].map((key, idx) => (
-                                        <React.Fragment key={key}>
-                                            {idx === 1 && <span className="text-slate-400">to</span>}
-                                            <input
-                                                type="date"
-                                                title={idx === 0 ? 'From date' : 'To date'}
-                                                className="h-8 px-2 rounded-lg border border-rose-200 bg-rose-50/50 text-rose-700 font-medium outline-none focus:border-rose-400"
-                                                value={searchParams.get(key) || ''}
-                                                onChange={(e) => {
-                                                    const newParams = new URLSearchParams(searchParams);
-                                                    if (e.target.value) newParams.set(key, e.target.value);
-                                                    else newParams.delete(key);
-                                                    setSearchParams(newParams);
-                                                    setStudentPage(1);
-                                                }}
-                                            />
-                                        </React.Fragment>
-                                    ))}
-                                    {(searchParams.get('start_date') || searchParams.get('end_date')) && (
-                                        <button
-                                            onClick={() => {
-                                                const newParams = new URLSearchParams(searchParams);
-                                                newParams.delete('start_date');
-                                                newParams.delete('end_date');
-                                                setSearchParams(newParams);
-                                                setStudentPage(1);
-                                            }}
-                                            className="inline-flex items-center gap-1 text-slate-500 hover:text-rose-600 font-semibold"
-                                        >
-                                            <X size={12} /> Reset dates
-                                        </button>
-                                    )}
-                                </div>
-                            )}
 
                             {/* Row 3: Full-width search */}
                             <div className="relative w-full">

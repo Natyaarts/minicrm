@@ -1,7 +1,10 @@
 import re
+from zoneinfo import ZoneInfo
 from django.db.models import Q
 from core.models import Student
 from django.contrib.auth import get_user_model
+
+IST = ZoneInfo('Asia/Kolkata')
 
 def normalize_phone_for_matching(raw_val):
     """
@@ -611,7 +614,8 @@ def resolve_date_preset(date_preset, start_date=None, end_date=None):
     if not date_preset and (start_date or end_date):
         return (start_date or None, end_date or None)
 
-    today = timezone.now().date()
+    # Today in India: the project TIME_ZONE is UTC, so now().date() lags until 05:30 IST
+    today = timezone.localdate(timezone=IST)
     if date_preset == 'today':
         return (str(today), str(today))
     elif date_preset == 'yesterday':
@@ -636,6 +640,41 @@ def resolve_date_preset(date_preset, start_date=None, end_date=None):
         return (str(first_day_last_month), str(last_day_last_month))
 
     return (start_date or None, end_date or None)
+
+
+def ist_date_bounds(start_date=None, end_date=None):
+    """
+    Aware datetime bounds for an inclusive range of India (Asia/Kolkata) calendar dates.
+
+    start_date / end_date are date objects or None. Returns (start_dt, end_dt):
+    start_dt = start_date 00:00 IST, end_dt = (end_date + 1 day) 00:00 IST, so the range
+    is start_dt <= t < end_dt. A missing date gives None for that bound.
+    """
+    from datetime import datetime, time, timedelta
+
+    start_dt = datetime.combine(start_date, time.min, tzinfo=IST) if start_date else None
+    end_dt = datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=IST) if end_date else None
+    return start_dt, end_dt
+
+
+def lead_created_in_ist_range_q(start_date=None, end_date=None):
+    """
+    Q for leads created within an inclusive range of IST dates (date objects or None).
+    Rows with an empty created_at fall back to user.date_joined, as before.
+    Returns None when neither date is given, so callers leave the queryset untouched.
+    """
+    if not start_date and not end_date:
+        return None
+    start_dt, end_dt = ist_date_bounds(start_date, end_date)
+    created_q = Q()
+    joined_q = Q(created_at__isnull=True)
+    if start_dt:
+        created_q &= Q(created_at__gte=start_dt)
+        joined_q &= Q(user__date_joined__gte=start_dt)
+    if end_dt:
+        created_q &= Q(created_at__lt=end_dt)
+        joined_q &= Q(user__date_joined__lt=end_dt)
+    return created_q | joined_q
 
 
 def get_new_stage_values():

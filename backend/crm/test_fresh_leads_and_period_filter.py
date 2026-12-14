@@ -197,7 +197,8 @@ class FreshLeadsAndPeriodFilterTests(TestCase):
         """
         Verify that resolve_date_preset correctly calculates date ranges for all presets.
         """
-        today = timezone.now().date()
+        from crm.utils import IST
+        today = timezone.localdate(timezone=IST)
 
         # today
         start, end = resolve_date_preset('today')

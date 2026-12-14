@@ -1023,21 +1023,11 @@ class StudentViewSet(viewsets.ModelViewSet):
         parsed_start = parse_date(start_date_str) if start_date_str else None
         parsed_end = parse_date(end_date_str) if end_date_str else None
 
-        if parsed_start and parsed_end:
-            qs = qs.filter(
-                Q(created_at__date__gte=parsed_start, created_at__date__lte=parsed_end) |
-                Q(created_at__isnull=True, user__date_joined__date__gte=parsed_start, user__date_joined__date__lte=parsed_end)
-            )
-        elif parsed_start:
-            qs = qs.filter(
-                Q(created_at__date__gte=parsed_start) |
-                Q(created_at__isnull=True, user__date_joined__date__gte=parsed_start)
-            )
-        elif parsed_end:
-            qs = qs.filter(
-                Q(created_at__date__lte=parsed_end) |
-                Q(created_at__isnull=True, user__date_joined__date__lte=parsed_end)
-            )
+        # Dates are India calendar days (00:00 IST to next 00:00 IST); applied after role scoping, so it only narrows
+        from crm.utils import lead_created_in_ist_range_q
+        date_q = lead_created_in_ist_range_q(parsed_start, parsed_end)
+        if date_q is not None:
+            qs = qs.filter(date_q)
 
         if not self.request.query_params.get('ordering'):
             return qs.order_by('-id')

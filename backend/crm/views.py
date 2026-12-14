@@ -208,22 +208,11 @@ class DashboardStatsView(APIView):
             parsed_start = parse_date(start_date) if start_date else None
             parsed_end = parse_date(end_date) if end_date else None
 
-            if parsed_start and parsed_end:
-                students = students.filter(
-                    Q(created_at__date__gte=parsed_start, created_at__date__lte=parsed_end) |
-                    Q(created_at__isnull=True, user__date_joined__date__gte=parsed_start, user__date_joined__date__lte=parsed_end)
-                )
-            elif parsed_start:
-                students = students.filter(
-                    Q(created_at__date__gte=parsed_start) |
-                    Q(created_at__isnull=True, user__date_joined__date__gte=parsed_start)
-                )
-            elif parsed_end:
-                students = students.filter(
-                    Q(created_at__date__lte=parsed_end) |
-                    Q(created_at__isnull=True, user__date_joined__date__lte=parsed_end)
-                )
-            
+            from .utils import lead_created_in_ist_range_q
+            date_q = lead_created_in_ist_range_q(parsed_start, parsed_end)
+            if date_q is not None:
+                students = students.filter(date_q)
+
             # Identify converted and dropped leads to exclude them from active open pipeline totals
             converted_stages = get_converted_stage_values()
             new_stages = get_new_stage_values()
@@ -1578,21 +1567,10 @@ class BDEReportView(APIView):
         parsed_start = parse_date(start_date) if start_date else None
         parsed_end = parse_date(end_date) if end_date else None
 
-        if parsed_start and parsed_end:
-            leads = leads.filter(
-                Q(created_at__date__gte=parsed_start, created_at__date__lte=parsed_end) |
-                Q(created_at__isnull=True, user__date_joined__date__gte=parsed_start, user__date_joined__date__lte=parsed_end)
-            )
-        elif parsed_start:
-            leads = leads.filter(
-                Q(created_at__date__gte=parsed_start) |
-                Q(created_at__isnull=True, user__date_joined__date__gte=parsed_start)
-            )
-        elif parsed_end:
-            leads = leads.filter(
-                Q(created_at__date__lte=parsed_end) |
-                Q(created_at__isnull=True, user__date_joined__date__lte=parsed_end)
-            )
+        from .utils import lead_created_in_ist_range_q
+        date_q = lead_created_in_ist_range_q(parsed_start, parsed_end)
+        if date_q is not None:
+            leads = leads.filter(date_q)
 
         interactions = LeadInteraction.objects.filter(author=bde).exclude(telephony_provider='MOBILE_DUPLICATE').select_related('student', 'student__user')
         if start_date:
@@ -2572,21 +2550,10 @@ class MarketingDashboardView(APIView):
             except ValueError:
                 pass
 
-        if parsed_start and parsed_end:
-            students = students.filter(
-                Q(created_at__date__gte=parsed_start, created_at__date__lte=parsed_end) |
-                Q(created_at__isnull=True, user__date_joined__date__gte=parsed_start, user__date_joined__date__lte=parsed_end)
-            )
-        elif parsed_start:
-            students = students.filter(
-                Q(created_at__date__gte=parsed_start) |
-                Q(created_at__isnull=True, user__date_joined__date__gte=parsed_start)
-            )
-        elif parsed_end:
-            students = students.filter(
-                Q(created_at__date__lte=parsed_end) |
-                Q(created_at__isnull=True, user__date_joined__date__lte=parsed_end)
-            )
+        from .utils import lead_created_in_ist_range_q
+        student_date_q = lead_created_in_ist_range_q(parsed_start, parsed_end)
+        if student_date_q is not None:
+            students = students.filter(student_date_q)
 
         # Dynamically determine all converted/enrolled pipeline stage values using canonical helper
         from .utils import get_converted_stage_values
@@ -2629,21 +2596,8 @@ class MarketingDashboardView(APIView):
         sales_report = []
         for rep in sales_reps:
             rep_leads = Student.objects.filter(assigned_to=rep, is_active=True).exclude(lead_status__iexact='DUPLICATE')
-            if parsed_start and parsed_end:
-                rep_leads = rep_leads.filter(
-                    Q(created_at__date__gte=parsed_start, created_at__date__lte=parsed_end) |
-                    Q(created_at__isnull=True, user__date_joined__date__gte=parsed_start, user__date_joined__date__lte=parsed_end)
-                )
-            elif parsed_start:
-                rep_leads = rep_leads.filter(
-                    Q(created_at__date__gte=parsed_start) |
-                    Q(created_at__isnull=True, user__date_joined__date__gte=parsed_start)
-                )
-            elif parsed_end:
-                rep_leads = rep_leads.filter(
-                    Q(created_at__date__lte=parsed_end) |
-                    Q(created_at__isnull=True, user__date_joined__date__lte=parsed_end)
-                )
+            if student_date_q is not None:
+                rep_leads = rep_leads.filter(student_date_q)
 
             assigned = rep_leads.count()
             contacted = rep_leads.filter(crm_interactions__isnull=False).distinct().count()
