@@ -212,7 +212,7 @@ def apply_transfer(pairs, changed_by, task=None, crm_task=None, source=SOURCE_TA
         with transaction.atomic():
             # Lock the rows and re-read the owner so the log and the skip rule use the real current owner
             locked = {
-                s.pk: s for s in Student.objects.select_for_update()
+                s.pk: s for s in Student.objects.select_for_update(of=('self',))
                 .select_related('assigned_to').filter(pk__in=[p[0].pk for p in pairs])
             }
             plan = plan_transfer([(locked.get(p[0].pk),) + tuple(p[1:]) for p in pairs])
@@ -590,7 +590,7 @@ def undo_batch(batch_id, changed_by, apply=False, chunk_size=BULK_CHUNK):
     all_moves = []
     for chunk_ids in _chunks(logs.keys(), chunk_size):
         with transaction.atomic():
-            students = Student.objects.select_for_update().select_related('assigned_to').in_bulk(chunk_ids)
+            students = Student.objects.select_for_update(of=('self',)).select_related('assigned_to').in_bulk(chunk_ids)
             ok, bad = split(students, chunk_ids)
             groups = OrderedDict()
             for lead, log in ok:

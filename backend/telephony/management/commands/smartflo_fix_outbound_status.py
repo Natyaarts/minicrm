@@ -88,7 +88,7 @@ class Command(BaseCommand):
         for call_id in calls.order_by('created_at', 'pk').values_list('pk', flat=True):
             counts['examined'] += 1
             with transaction.atomic():
-                call = SmartfloCall.objects.select_for_update().select_related('agent', 'interaction').get(pk=call_id)
+                call = SmartfloCall.objects.select_for_update(of=('self',)).select_related('agent', 'interaction').get(pk=call_id)
                 self._one(call, apply, opts['show_events'], counts)
         self.stdout.write(self.style.SUCCESS(
             ('Applied: ' if apply else 'Dry run: ') + ', '.join(f'{k}={v}' for k, v in counts.items())))
