@@ -983,6 +983,7 @@ class LeadInteractionViewSet(viewsets.ModelViewSet):
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 class CampaignViewSet(viewsets.ModelViewSet):
+    pagination_class = None
     queryset = Campaign.objects.all()
     serializer_class = CampaignSerializer
     permission_classes = [permissions.IsAuthenticated]
