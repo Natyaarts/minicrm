@@ -1,0 +1,36 @@
+# Sends "Academic task due soon / overdue" push notifications (academics send_academic_task_reminders).
+# Started every hour by minicrm-academic-task-reminders.timer. Independent of minicrm-task-reminders (CRM follow-ups)
+# and does not touch minicrm-backend.service.
+#
+# Copy the TODO values from the existing backend unit:   systemctl cat minicrm-backend
+#
+# Install:
+#   sudo cp deploy/systemd/minicrm-academic-task-reminders.{service,timer} /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl start minicrm-academic-task-reminders.service      # one manual run; check the journal
+#   journalctl -u minicrm-academic-task-reminders.service -n 50
+#   sudo systemctl enable --now minicrm-academic-task-reminders.timer
+
+[Unit]
+Description=MiniCRM - send due Academic Task reminders (push notifications)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+
+# TODO: same User= (and Group=, if any) as minicrm-backend.service
+User=ubuntu
+
+WorkingDirectory=/home/ubuntu/minicrm-release/backend
+
+# TODO: same EnvironmentFile= as minicrm-backend.service (DB settings, USE_POSTGRES, EXPO_ACCESS_TOKEN, ...).
+# The leading '-' means "ignore if missing".
+EnvironmentFile=-/home/ubuntu/minicrm-release/backend/.env
+
+# TODO: same venv python as minicrm-backend.service.
+# flock -n: if the previous run is still going, this run exits immediately instead of overlapping.
+ExecStart=/usr/bin/flock -n /tmp/minicrm-academic-task-reminders.lock /home/ubuntu/minicrm-release/backend/venv/bin/python manage.py send_academic_task_reminders
+
+TimeoutStartSec=300
+Nice=5

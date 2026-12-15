@@ -73,6 +73,7 @@ INSTALLED_APPS = [
     'finance',
     'crm',
     'telephony',
+    'academics',
 ]
 
 MIDDLEWARE = [
@@ -327,6 +328,10 @@ else:
     # MEDIA_URL = 'https://natyaarts.org/api/media/'
     MEDIA_URL = os.getenv('MEDIA_URL', '/api/media/')
     MEDIA_ROOT = BASE_DIR / 'media'
+
+# Private files (Academic Task attachments). Always on the server's local disk and OUTSIDE MEDIA_ROOT, so the public
+# /media/ and /api/media/ routes can never serve them; they are downloaded only through the scoped academics API.
+PRIVATE_MEDIA_ROOT = os.getenv('PRIVATE_MEDIA_ROOT', str(BASE_DIR / 'private_media'))
 
 # Custom User Model
 AUTH_USER_MODEL = 'users.User'

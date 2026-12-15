@@ -1,0 +1,15 @@
+# Runs minicrm-academic-task-reminders.service once an hour.
+# Persistent=true: after a reboot or downtime, one catch-up run starts right away (each task is reminded once per
+# due date, so a catch-up run never sends duplicates).
+
+[Unit]
+Description=MiniCRM - run Academic Task reminders every hour
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=60
+Unit=minicrm-academic-task-reminders.service
+
+[Install]
+WantedBy=timers.target

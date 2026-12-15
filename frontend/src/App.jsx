@@ -8,6 +8,7 @@ import StudentPortal from './pages/StudentPortal';
 import AcademicModule from './pages/AcademicModule';
 import AcademicCoordinatorModule from './pages/AcademicCoordinatorModule';
 import TeacherModule from './pages/TeacherModule';
+import AcademicTasksModule from './pages/AcademicTasksModule';
 import CoursesModule from './pages/CoursesModule';
 import AdminModule from './pages/AdminModule';
 import PublicApplicationForm from './pages/PublicApplicationForm';
@@ -69,6 +70,8 @@ function App() {
           <Route path="/academic" element={<AcademicModule />} />
           <Route path="/academic-coordinator" element={<AcademicCoordinatorModule />} />
           <Route path="/teacher" element={<TeacherModule />} />
+          <Route path="/academic-tasks" element={<AcademicTasksModule />} />
+          <Route path="/academic-tasks/:taskId" element={<AcademicTasksModule />} />
           <Route path="/courses" element={<CoursesModule />} />
           <Route path="/admin" element={<AdminModule />} />
           <Route path="/crm/builder" element={<AdminModule />} />

@@ -24,6 +24,7 @@ wheels/
 *.egg
 db.sqlite3
 media/
+private_media/
 .pytest_cache/
 .coverage
 htmlcov/

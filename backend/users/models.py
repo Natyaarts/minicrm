@@ -78,6 +78,7 @@ class RolePermission(models.Model):
         ('PAYROLL', 'HRMS: Payroll'),
         ('STAFF_DIRECTORY', 'Staff Directory'),
         ('ADMIN', 'Administrator Portal'),
+        ('ACADEMIC_TASKS', 'Academic Tasks'),
     )
     role = models.CharField(max_length=20, choices=User.ROLE_CHOICES)
     module = models.CharField(max_length=20, choices=MODULE_CHOICES)

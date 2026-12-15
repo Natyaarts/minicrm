@@ -25,7 +25,8 @@ import {
     Bell,
     Star,
     PieChart,
-    PhoneCall
+    PhoneCall,
+    ListTodo
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -41,6 +42,8 @@ const sidebarSections = [
             { icon: BookOpen, label: 'Academic Hierarchy', path: '/academic', module: 'ACADEMIC_HIERARCHY' },
             { icon: ClipboardEdit, label: 'Coordinator Module', path: '/academic-coordinator', module: 'COORDINATOR' },
             { icon: BookOpen, label: 'Teacher Module', path: '/teacher', module: 'TEACHER' },
+            // Label must NOT be just 'Tasks': checkPermission grants EMPLOYEE any item labelled 'Tasks'
+            { icon: ListTodo, label: 'Academic Tasks', path: '/academic-tasks', module: 'ACADEMIC_TASKS' },
             { icon: Library, label: 'Courses', path: '/courses', module: 'COURSES' },
             { icon: BarChart2, label: 'Analytics', path: '/analytics', module: 'ANALYTICS' },
             { icon: CalendarDays, label: 'Master Calendar', path: '/calendar', module: 'COMMON' },
