@@ -1756,6 +1756,23 @@ class BDEReportView(APIView):
         unsuccessful_calls = total_calls - connected_calls
         total_bde_duration_sec = sum(parse_duration_sec(c.call_duration, c.notes) for c in calls_qs)
 
+        # Same rules as CallAnalyticsView summary/quick_stats, so mobile matches the web Call Analytics page.
+        from django.db.models import Count, Q as _Q
+        missed_statuses = ['MISSED', 'UNANSWERED', 'missed', 'unanswered']
+        call_counts = calls_qs.order_by().aggregate(
+            incoming=Count('id', filter=_Q(call_direction='INCOMING')),
+            outgoing=Count('id', filter=_Q(call_direction='OUTGOING')),
+            missed=Count('id', filter=_Q(call_status__in=missed_statuses)),
+            connected=Count('id', filter=_Q(call_status='CONNECTED')),
+        )
+        call_summary = {
+            'incoming': call_counts['incoming'],
+            'outgoing': call_counts['outgoing'],
+            'missed': call_counts['missed'],
+            'not_pickup': call_counts['missed'],
+            'connected': call_counts['connected'],
+        }
+
         metrics = {
             'total_assigned': leads.count(),
             'connected_leads': len(connected_lead_ids),
@@ -1772,7 +1789,8 @@ class BDEReportView(APIView):
             'total_interactions': all_interactions.count(),
             'total_call_duration': total_bde_duration_sec,
             'formatted_total_call_duration': format_duration_seconds(total_bde_duration_sec),
-            'pending_tasks': pending_tasks.count()
+            'pending_tasks': pending_tasks.count(),
+            'call_summary': call_summary,
         }
 
         leads_list = []

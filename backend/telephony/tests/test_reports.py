@@ -99,3 +99,68 @@ class ReportExclusionTests(TelephonyTestCase):
         self.assertEqual(resp.data['metrics']['total_calls'], 2)
         self.assertEqual(resp.data['metrics']['total_call_duration'], 105)
         self.assertEqual(resp.data['metrics']['total_interactions'], 2)
+
+
+class BdeReportCallSummaryTests(TelephonyTestCase):
+    """bde-report metrics.call_summary must equal the web Call Analytics counts for the same employee + range."""
+
+    def setUp(self):
+        super().setUp()
+        from datetime import timedelta
+        from django.utils import timezone
+
+        self.admin = self.sales.__class__.objects.create_user(username='sf_admin_cs', password='x', role='ADMIN')
+        now = timezone.now()
+        self.start = (now - timedelta(days=3)).date().isoformat()
+        self.end = now.date().isoformat()
+        seq = iter(range(1, 100))
+
+        def call(direction, status, duration=0, provider='MOBILE_APP', author=None, when=None, kind='CALL'):
+            n = next(seq)
+            li = LeadInteraction.objects.create(
+                student=self.lead, author=author or self.sales, interaction_type=kind, call_direction=direction,
+                call_status=status, call_duration=duration, telephony_provider=provider,
+                customer_number=LEAD_MOBILE,
+                source_name='SMARTFLO' if provider == 'SMARTFLO' else None,
+                source_event_id=f'REF-CS{n}' if provider == 'SMARTFLO' else None)
+            if when is not None:
+                LeadInteraction.objects.filter(pk=li.pk).update(date=when)
+            return li
+
+        # Counted (self.sales, in range)
+        call('OUTGOING', 'CONNECTED', 60)                       # manual
+        call('INCOMING', 'CONNECTED', 45, provider='SMARTFLO')
+        call('OUTGOING', 'MISSED', provider='SMARTFLO')
+        call('INCOMING', 'UNANSWERED')
+        call('OUTGOING', 'REJECTED')
+        call('OUTGOING', 'BUSY')
+        call('INCOMING', None, 30)
+        call('OUTGOING', 'missed')
+        # Not counted
+        call('OUTGOING', 'CONNECTED', 50, provider='MOBILE_DUPLICATE')
+        call('INCOMING', 'MISSED', provider='MOBILE_DUPLICATE')
+        call('OUTGOING', 'CONNECTED', 20, when=now - timedelta(days=10))   # outside range
+        call('INCOMING', 'MISSED', author=self.sales2)                       # other employee
+        call(None, None, kind='NOTE')                                       # not a call
+
+    def test_call_summary_matches_call_analytics(self):
+        self.client.force_authenticate(user=self.admin)
+        rng = f'start_date={self.start}&end_date={self.end}'
+
+        web = self.client.get(f'/api/crm/call-analytics/?employee_id={self.sales.id}&{rng}')
+        self.assertEqual(web.status_code, 200, web.data)
+        bde = self.client.get(f'/api/crm/bde-report/{self.sales.id}/?{rng}')
+        self.assertEqual(bde.status_code, 200, bde.data)
+
+        cs = bde.data['metrics']['call_summary']
+        self.assertEqual(cs, {
+            'incoming': web.data['summary']['incoming_calls'],
+            'outgoing': web.data['summary']['outgoing_calls'],
+            'missed': web.data['summary']['missed_calls'],
+            'not_pickup': web.data['quick_stats']['not_pickup'],
+            'connected': web.data['quick_stats']['connected'],
+        })
+        # Pin the absolute values too, so a change on both sides can't pass silently
+        self.assertEqual(cs, {'incoming': 3, 'outgoing': 5, 'missed': 3, 'not_pickup': 3, 'connected': 2})
+        # Existing field unchanged in meaning: total CALL rows
+        self.assertEqual(bde.data['metrics']['total_calls'], web.data['summary']['total_calls'])

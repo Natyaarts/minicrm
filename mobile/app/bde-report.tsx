@@ -347,6 +347,32 @@ export default function BDEReportScreen() {
             </View>
          </View>
 
+         {/* Call counts: same rules as web Call Analytics; '—' when the backend does not send call_summary yet */}
+         <View style={styles.metricsGrid}>
+            <View style={[styles.metricCard, isDark && styles.darkCard]}>
+               <Text style={styles.metricLabel}>CONNECTED</Text>
+               <Text style={[styles.metricValue, {color: '#10B981'}]}>{report.metrics.call_summary?.connected ?? '—'}</Text>
+            </View>
+            <View style={[styles.metricCard, isDark && styles.darkCard]}>
+               <Text style={styles.metricLabel}>NOT PICKUP</Text>
+               <Text style={[styles.metricValue, {color: '#F59E0B'}]}>{report.metrics.call_summary?.not_pickup ?? '—'}</Text>
+            </View>
+            <View style={[styles.metricCard, isDark && styles.darkCard]}>
+               <Text style={styles.metricLabel}>MISSED</Text>
+               <Text style={[styles.metricValue, {color: '#EF4444'}]}>{report.metrics.call_summary?.missed ?? '—'}</Text>
+            </View>
+         </View>
+         <View style={styles.metricsGrid}>
+            <View style={[styles.metricCard, isDark && styles.darkCard]}>
+               <Text style={styles.metricLabel}>INCOMING</Text>
+               <Text style={[styles.metricValue, {color: '#10B981'}]}>{report.metrics.call_summary?.incoming ?? '—'}</Text>
+            </View>
+            <View style={[styles.metricCard, isDark && styles.darkCard]}>
+               <Text style={styles.metricLabel}>OUTGOING</Text>
+               <Text style={[styles.metricValue, {color: '#F59E0B'}]}>{report.metrics.call_summary?.outgoing ?? '—'}</Text>
+            </View>
+         </View>
+
          {report.timeline.some((item: any) => item.type === 'CALL' && !item.audio_url) && (
             <View style={styles.warningAlertBox}>
                <FontAwesome5 name="exclamation-circle" size={14} color="#EF4444" style={{marginRight: 8}} />
