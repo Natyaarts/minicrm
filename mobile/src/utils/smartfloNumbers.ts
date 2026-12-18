@@ -34,10 +34,34 @@ export interface TelephonyConfig {
 
 export const DISABLED_CONFIG: TelephonyConfig = { enabled: false, did_number: null, smartflo_numbers: [] };
 
-/** True only when Smartflo is enabled for this user and the phone number is one of the Smartflo numbers. */
+/**
+ * True only when Smartflo is enabled for this user and the phone number is one of the Smartflo numbers
+ * (same number, or the same last 10 digits however each side is prefixed).
+ */
 export const isSmartfloNumber = (config: TelephonyConfig | null | undefined, phone?: string | null): boolean => {
   if (!config || !config.enabled || !phone) return false;
-  return (config.smartflo_numbers || []).some((n) => isSameNumber(n, phone));
+  return (config.smartflo_numbers || []).some((n) => isSameNumber(n, phone) || isSameLast10(n, phone));
+};
+
+// Only phone-number characters (digits, +, separators, mask characters): "Unknown" / "Private" are not numbers
+const PHONE_CHARS = /^[+\d\s\-().xX*]+$/;
+
+/**
+ * True for a number Android reported partially or masked: it contains X / * (e.g. '+91XXXXXX5671'), or it has
+ * fewer than 10 digits after the country code / trunk prefix (e.g. '+9155671', '+91719073', '55671').
+ * False for an empty / hidden number and for text that is not a number ('Unknown'): those never match, because
+ * Android may send the real number in a later RINGING of the same call, which must still be checked.
+ */
+export const isShortOrMaskedNumber = (raw?: string | null): boolean => {
+  const s = String(raw || '').trim();
+  if (!s || !PHONE_CHARS.test(s)) return false;
+  if (/[xX*]/.test(s)) return true;
+  let digits = s.replace(/\D/g, '');
+  if (!digits) return false;
+  if (s.startsWith('+91')) digits = digits.slice(2);
+  else if (digits.startsWith('0091')) digits = digits.slice(4);
+  else if (digits.startsWith('0')) digits = digits.replace(/^0+/, '');
+  return digits.length < 10;
 };
 
 /**
@@ -63,8 +87,9 @@ export const truncatedTail = (raw?: string | null): string => {
 /**
  * True when `phone` (an incoming call that started ringing at `ringAtMs`) is the expected Smartflo ring-back:
  * Smartflo is enabled for this user, the call rang between the click-to-call request and the deadline, and
- * the number is a Smartflo number, the lead's number (last 10 digits), or "+91" + 6 digits that end the lead's number.
- * An empty / hidden number never matches.
+ * the number is a Smartflo number, the lead's number (last 10 digits), "+91" + 6 digits that end the lead's
+ * number, or any short / masked number (isShortOrMaskedNumber: Android does not always cut it to 6 digits,
+ * e.g. '+9155671'). An empty / hidden number never matches, nor does any other full 10-digit number.
  */
 export const matchesExpectedRingBack = (
   config: TelephonyConfig | null | undefined,
@@ -79,5 +104,7 @@ export const matchesExpectedRingBack = (
   if (isSameLast10(phone, expectation.leadNumber)) return true;
   const tail = truncatedTail(phone);
   const lead = comparableDigits(expectation.leadNumber);
-  return !!tail && !!lead && lead.endsWith(tail);
+  if (tail && lead && lead.endsWith(tail)) return true;
+  // A partial / masked number ringing right after this user's click-to-call is its ring-back
+  return isShortOrMaskedNumber(phone);
 };

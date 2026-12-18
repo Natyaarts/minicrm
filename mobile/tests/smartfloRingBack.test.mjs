@@ -9,7 +9,7 @@ register('./support/rn-loader.mjs', import.meta.url);
 
 const {
   refreshTelephonyConfig, expectSmartfloRingBack, confirmSmartfloRingBack, cancelSmartfloRingBack,
-  claimExpectedSmartfloCall, isSmartfloEnabledCached,
+  claimExpectedSmartfloCall, isSmartfloEnabledCached, isSmartfloAgentCall,
 } = await import('../src/api/telephony.js');
 
 const LEAD = '+919847719073';
@@ -53,8 +53,8 @@ test('an unrelated call does not use up the expectation', async () => {
   await signIn();
   await expectSmartfloRingBack(LEAD, Date.now());
   assert.equal(await claimExpectedSmartfloCall('+919876543210'), false);
-  assert.equal(await claimExpectedSmartfloCall('+91784951'), false);
   assert.equal(await claimExpectedSmartfloCall(''), false);
+  assert.equal(await claimExpectedSmartfloCall('Unknown'), false);
   assert.equal(await claimExpectedSmartfloCall('+91719073'), true);
 });
 
@@ -139,4 +139,57 @@ test('a refused click-to-call is forgotten, and an earlier one still pending is 
   const second = first + 1;
   await cancelSmartfloRingBack(second, await expectSmartfloRingBack('+919876543210', second));
   assert.equal(await claimExpectedSmartfloCall(LEAD, second), true);
+});
+
+// ── Scenarios of the "Incoming Call Review after a Smartflo call" fix ──
+// GlobalCallListener skips the review screen and every phone-side upload exactly when
+// isSmartfloAgentCall(phone) || claimExpectedSmartfloCall(phone, ringAt) is true (RINGING, IDLE and missed-call).
+const isSkippedAsSmartflo = async (phone, ringAt) =>
+  (await isSmartfloAgentCall(phone)) || (await claimExpectedSmartfloCall(phone, ringAt));
+
+test('click-to-call, Android reports the full Smartflo DID: skipped', async () => {
+  await signIn();
+  await expectSmartfloRingBack(LEAD, Date.now());
+  assert.equal(await isSkippedAsSmartflo('+918041110001'), true);
+});
+
+test('click-to-call, Android reports a short number (+9155671): skipped, once', async () => {
+  await signIn();
+  const tappedAt = Date.now();
+  await expectSmartfloRingBack(LEAD, tappedAt);
+  assert.equal(await isSkippedAsSmartflo('+9155671', tappedAt + 3_000), true);
+  assert.equal(globalThis.__storage.has('smartfloExpectedRingBack'), false, 'pending click-to-call cleared once used');
+  // The next call with a short number is not taken for a Smartflo call any more
+  assert.equal(await isSkippedAsSmartflo('+9155671'), false);
+});
+
+test('click-to-call, Android reports a masked number: skipped', async () => {
+  await signIn();
+  await expectSmartfloRingBack(LEAD, Date.now());
+  assert.equal(await isSkippedAsSmartflo('+91XXXXXX9073'), true);
+});
+
+test('short number without a recent click-to-call (or after the 2 minutes): review shown as before', async () => {
+  await signIn();
+  assert.equal(await isSkippedAsSmartflo('+9155671'), false);
+  const tappedAt = Date.now() - 200_000;
+  await expectSmartfloRingBack(LEAD, tappedAt);
+  assert.equal(await isSkippedAsSmartflo('+9155671', Date.now()), false);
+});
+
+test('normal incoming call from a real customer: review shown as before', async () => {
+  await signIn();
+  assert.equal(await isSkippedAsSmartflo('+919876543210'), false);
+  // even right after a click-to-call to another lead: the pending click-to-call is not used up by it
+  await expectSmartfloRingBack(LEAD, Date.now());
+  assert.equal(await isSkippedAsSmartflo('+919876543210'), false);
+  assert.equal(await isSkippedAsSmartflo('+9155671'), true);
+});
+
+test('mentor (no Smartflo agent): nothing is ever skipped, short numbers included', async () => {
+  await signIn(OFF_CONFIG);
+  await expectSmartfloRingBack(LEAD, Date.now());
+  for (const phone of ['+919876543210', '+9155671', '+91XXXXXX9073', '+918041110001', LEAD]) {
+    assert.equal(await isSkippedAsSmartflo(phone), false, phone);
+  }
 });
