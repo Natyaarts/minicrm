@@ -102,11 +102,22 @@ export const isSmartfloEnabledCached = async () => {
 // above misses it. The button stores the lead's number when it is tapped, with a deadline; the call listener
 // claims it for the first matching incoming call (memory + AsyncStorage, so a JS reload in between does not
 // lose it) and remembers for that call only that it was a Smartflo call.
+// The expectation also keeps the CRM call id the click-to-call reply returned (callId), so the call pop-up
+// shows exactly that call and never another one of this salesperson's recent calls.
 const EXPECT_KEY = 'smartfloExpectedRingBack';
 // Longest call whose end may still be checked against the expectation (backend MAX_CALL_SPAN is the same)
 const EXPECTATION_KEEP_MS = 3 * 60 * 60 * 1000;
 
-let expectation = null; // { userKey, leadNumber, since, deadline }
+let expectation = null; // { userKey, leadNumber, since, deadline, callId }
+// The last claimed expectation: { since, callId }. When the phone rang before the click-to-call reply came, the
+// reply's call id is filled in here later (confirmSmartfloRingBack), so the caller holding it still learns it.
+let lastClaim = null;
+
+/** Positive integer call id or null. */
+const toCallId = (value) => {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
 
 const loadExpectation = async (userKey) => {
   if (expectation && expectation.userKey === userKey) return expectation;
@@ -145,6 +156,7 @@ export const expectSmartfloRingBack = async (leadNumber, tappedAtMs) => {
       leadNumber: String(leadNumber || ''),
       since: tappedAtMs,
       deadline: tappedAtMs + RING_BACK_WINDOW_MS,
+      callId: null,
     });
     return previous;
   } catch (_) {
@@ -153,12 +165,20 @@ export const expectSmartfloRingBack = async (leadNumber, tappedAtMs) => {
 };
 
 /**
- * The server accepted the click-to-call tapped at tappedAtMs: use the number it dialled. Does nothing once the
- * ring-back was claimed, so a later real call from this lead is never taken for it.
+ * The server accepted the click-to-call tapped at tappedAtMs: use the number it dialled and keep the call id it
+ * returned. Once the ring-back was claimed, only that claim learns the call id (the expectation is not brought
+ * back), so a later real call from this lead is never taken for it.
  */
-export const confirmSmartfloRingBack = async (leadNumber, tappedAtMs) => {
-  if (!leadNumber || !expectation || expectation.since !== tappedAtMs) return;
-  await storeExpectation({ ...expectation, leadNumber: String(leadNumber) });
+export const confirmSmartfloRingBack = async (leadNumber, tappedAtMs, callId = null) => {
+  const id = toCallId(callId);
+  if (lastClaim && lastClaim.since === tappedAtMs && id && !lastClaim.callId) lastClaim.callId = id;
+  if (!expectation || expectation.since !== tappedAtMs) return;
+  if (!leadNumber && !id) return;
+  await storeExpectation({
+    ...expectation,
+    leadNumber: leadNumber ? String(leadNumber) : expectation.leadNumber,
+    callId: id || toCallId(expectation.callId),
+  });
 };
 
 /** The server refused the click-to-call tapped at tappedAtMs: no ring-back will come for it. */
@@ -169,16 +189,19 @@ export const cancelSmartfloRingBack = async (tappedAtMs, previous) => {
 };
 
 /**
- * True (once) when `phone` is the expected ring-back of this user's last click-to-call: the expectation is
- * then cleared. ringAtMs is when the call started ringing (default: now). An expectation is cleared once it has expired and no call can claim it
- * any more. Uses only cached data; never throws.
+ * A claim (once) when `phone` is the expected ring-back of this user's last click-to-call, else null: the
+ * expectation is then cleared (its call id with it). The claim is { callId }: the CRM call id of that
+ * click-to-call, or null while its reply has not come yet (filled in on the same object when it does). Always
+ * truthy, so `if (await claimExpectedSmartfloCall(...))` still means "this is a Smartflo call".
+ * ringAtMs is when the call started ringing (default: now). An expectation is cleared once it has expired and
+ * no call can claim it any more. Uses only cached data; never throws.
  */
 export const claimExpectedSmartfloCall = async (phone, ringAtMs) => {
   try {
     const userKey = await getCurrentUserKey();
-    if (!userKey) return false;
+    if (!userKey) return null;
     const exp = await loadExpectation(userKey);
-    if (!exp) return false;
+    if (!exp) return null;
     const now = Date.now();
     const ringAt = Number.isFinite(ringAtMs) ? ringAtMs : now;
     const cached = await readCached(userKey);
@@ -186,19 +209,26 @@ export const claimExpectedSmartfloCall = async (phone, ringAtMs) => {
       // Past its deadline no new call can match (a call must START ringing before it); kept only so the
       // end of a long call that rang in time is still recognised, then forgotten
       if (now > exp.deadline + EXPECTATION_KEEP_MS) await clearExpectation();
-      return false;
+      return null;
     }
     await clearExpectation();
-    return true;
+    lastClaim = { since: exp.since, callId: toCallId(exp.callId) };
+    return lastClaim;
   } catch (_) {
-    return false;
+    return null;
   }
 };
 
 export const clickToCall = (leadId) => client.post('/telephony/click-to-call/', { lead_id: leadId });
 
-export const getActiveCall = async () => {
-  const res = await client.get('/telephony/active-call/');
+/**
+ * The call for the Smartflo pop-up. With callId: exactly that call (any age; 404 if it is not this user's).
+ * Without: the server's newest recent call of this user.
+ * @param {number | null} [callId]
+ */
+export const getActiveCall = async (callId = null) => {
+  const id = toCallId(callId);
+  const res = await client.get('/telephony/active-call/', id ? { params: { call_id: id } } : undefined);
   return res.data?.call || null;
 };
 

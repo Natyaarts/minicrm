@@ -218,9 +218,19 @@ def _own_call_or_error(request, call_id):
     return call, None
 
 
+def _active_summary(call):
+    return call_summary(call, in_progress=call.status in (SmartfloCall.INITIATED, SmartfloCall.ANSWERED))
+
+
 class ActiveCallView(APIView):
-    """The salesperson's current Smartflo call (ringing / connected), or the one that ended in the last
-    15 minutes, with a lead summary for the pop-up. {"call": null} when there is none."""
+    """The salesperson's Smartflo call for the pop-up, with a lead summary. {"call": null} when there is none.
+
+    ?call_id=<id>: exactly that call (the app knows it from click-to-call), whatever its age; 404 unless it is
+    the caller's own call (same rule as _own_call_or_error).
+    Without call_id (older apps, incoming calls): the NEWEST call by created_at among the caller's calls
+    created or ended in the last 15 minutes, plus a still-ANSWERED call (long call, hangup not arrived yet).
+    Ordered by created_at, never updated_at: saving notes on an older call must not make it win over a newer
+    call (e.g. a click-to-call still INITIATED because its webhooks are late)."""
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
@@ -228,17 +238,25 @@ class ActiveCallView(APIView):
         if enabled_agent_for(request.user) is None:
             return Response({'error': 'Smartflo calling is not enabled for your account.'},
                             status=status.HTTP_403_FORBIDDEN)
+        raw_call_id = request.query_params.get('call_id')
+        if raw_call_id not in (None, ''):
+            try:
+                call_id = int(raw_call_id)
+            except (TypeError, ValueError):
+                return Response({'error': 'Call not found.'}, status=status.HTTP_404_NOT_FOUND)
+            call, error = _own_call_or_error(request, call_id)
+            if error:
+                return error
+            return Response({'call': _active_summary(call)})
+
         now = timezone.now()
         mine = SmartfloCall.objects.select_related('lead', 'lead__assigned_to').filter(agent=request.user)
-        live = mine.filter(
-            Q(status=SmartfloCall.INITIATED, updated_at__gte=now - ACTIVE_INITIATED_WINDOW)
+        newest = mine.filter(
+            Q(created_at__gte=now - RECENTLY_ENDED_WINDOW)
+            | Q(end_at__gte=now - RECENTLY_ENDED_WINDOW)
             | Q(status=SmartfloCall.ANSWERED, updated_at__gte=now - ACTIVE_ANSWERED_WINDOW)
-        ).order_by('-updated_at').first()
-        if live:
-            return Response({'call': call_summary(live, in_progress=True)})
-        recent = mine.exclude(status__in=[SmartfloCall.INITIATED, SmartfloCall.ANSWERED]).filter(
-            updated_at__gte=now - RECENTLY_ENDED_WINDOW).order_by('-updated_at').first()
-        return Response({'call': call_summary(recent, in_progress=False) if recent else None})
+        ).order_by('-created_at', '-pk').first()
+        return Response({'call': _active_summary(newest) if newest else None})
 
 
 class UnmatchedCallsView(APIView):

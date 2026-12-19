@@ -47,6 +47,11 @@ interface MentorCallSession {
   window?: { start: number; end: number; prevEnd: number; seconds: number };
 }
 
+type SmartfloClaim = { callId: number | null };
+
+/** What IncomingLeadPopup shows: the phase, the CRM call id when known (click-to-call), and the ringing number. */
+type SmartfloPopupState = { phase: 'ringing' | 'ended'; callId: number | null; phone: string };
+
 /** One incoming phone call, from its first RINGING. Nothing here is shared with any other call. */
 interface IncomingCall extends TrackedCall {
   mobileCallId: string;         // CRM id of this call: the auto-saved missed row and the review's Save share it
@@ -57,6 +62,9 @@ interface IncomingCall extends TrackedCall {
   smartflo: boolean;
   checked: Promise<void>;            // the RINGING check; OFFHOOK / IDLE of this call wait for it
   smartfloAtEnd?: Promise<boolean>;  // set at IDLE: final answer, shared with the missed-call event
+  // Claim of the click-to-call ring-back this call is (claimExpectedSmartfloCall): its CRM call id, or null
+  // while the click-to-call reply has not come. null for any other call.
+  smartfloClaim: SmartfloClaim | null;
   lead: Promise<any>;                // CRM lead with this number, or null
   mentorSession: MentorCallSession | null;
   incomingFlagToken: number;
@@ -138,6 +146,7 @@ export default function GlobalCallListener() {
     autoSaved: Promise.resolve(false),
     sessionFloorMs: Math.max(getLastCallSessionEndTimeMs(), lastIncomingEndRef.current),
     smartflo: false,
+    smartfloClaim: null,
     checked: Promise.resolve(),
     lead: Promise.resolve(null),
     mentorSession: null,
@@ -164,7 +173,7 @@ export default function GlobalCallListener() {
   // A call to/from a Smartflo number is logged by the Smartflo webhook, so the phone neither auto-logs it
   // nor opens the save modal; IncomingLeadPopup is shown instead. Only true for an enabled telephony agent
   // (GET /telephony/config/), never for mentors: for everyone else every handler below runs as before.
-  const [smartfloPopup, setSmartfloPopup] = useState<'ringing' | 'ended' | null>(null);
+  const [smartfloPopup, setSmartfloPopup] = useState<SmartfloPopupState | null>(null);
 
   // Starts the mentor session of this call (again when its number became known; the mobile_call_id is kept)
   const startMentorSession = (call: IncomingCall) => {
@@ -262,12 +271,15 @@ export default function GlobalCallListener() {
   // RINGING of a new call, or its number became known. Must stay quick: OFFHOOK / IDLE of the call wait for it.
   const handleRinging = async (call: IncomingCall) => {
     const phone = call.phone;
-    if (await isSmartfloAgentCall(phone) || await claimExpectedSmartfloCall(phone, call.ringStartMs)) {
+    const smartfloNumber = await isSmartfloAgentCall(phone);
+    const claim: SmartfloClaim | null = smartfloNumber ? null : await claimExpectedSmartfloCall(phone, call.ringStartMs);
+    if (smartfloNumber || claim) {
       // Smartflo leg (click-to-call ringing this agent, or a lead calling back): pop-up only, no phone logging
       call.smartflo = true;
+      if (claim) call.smartfloClaim = claim;
       // An earlier RINGING broadcast of this call (number not known yet) may have started phone tracking
       await abandonPhoneTracking(call);
-      if (!call.ended) setSmartfloPopup('ringing');
+      if (!call.ended) setSmartfloPopup({ phase: 'ringing', callId: call.smartfloClaim?.callId ?? null, phone });
       return;
     }
     call.smartflo = false;
@@ -318,7 +330,8 @@ export default function GlobalCallListener() {
       await abandonPhoneTracking(call);
       // Session boundary: this call's phone recording must never be attached to a later call
       markCallSessionEnded(Date.now());
-      setSmartfloPopup('ended');
+      // The claim's call id may have arrived after RINGING (click-to-call reply slower than the ring)
+      setSmartfloPopup({ phase: 'ended', callId: call.smartfloClaim?.callId ?? null, phone: call.phone });
       return call.answeredMs !== null;
     }
 
@@ -605,8 +618,12 @@ export default function GlobalCallListener() {
         if (endedCalls.length === 0) return;
         lastIncomingEndRef.current = endTime;
         for (const call of endedCalls) {
-          call.smartfloAtEnd = call.checked.then(async () =>
-            call.smartflo || claimExpectedSmartfloCall(call.phone, call.ringStartMs));
+          call.smartfloAtEnd = call.checked.then(async () => {
+            if (call.smartflo) return true;
+            const claim: SmartfloClaim | null = await claimExpectedSmartfloCall(call.phone, call.ringStartMs);
+            if (claim) call.smartfloClaim = claim;
+            return !!claim;
+          });
         }
         // More than one when a second call came in during the first: newest first, it holds the recorder
         (async () => {
@@ -1169,7 +1186,12 @@ export default function GlobalCallListener() {
 
   return (
     <>
-      <IncomingLeadPopup phase={smartfloPopup} onClose={() => setSmartfloPopup(null)} />
+      <IncomingLeadPopup
+        phase={smartfloPopup?.phase ?? null}
+        callId={smartfloPopup?.callId ?? null}
+        phone={smartfloPopup?.phone ?? ''}
+        onClose={() => setSmartfloPopup(null)}
+      />
       {/* ── Bug 1 Fix: Live Ringing Banner (appears during RINGING state) ── */}
       {showRingingBanner && (
         <Animated.View

@@ -85,7 +85,8 @@ export default function SmartfloCallButton({
     const previous = await expectSmartfloRingBack(leadPhone || '', tappedAt);
     try {
       const res = await clickToCall(leadId);
-      await confirmSmartfloRingBack(res?.data?.customer_number || '', tappedAt);
+      // Keep the CRM call id with the ring-back expectation: the call pop-up then shows exactly this call
+      await confirmSmartfloRingBack(res?.data?.customer_number || '', tappedAt, res?.data?.call_id ?? null);
       if (res?.data?.status === 'pending') {
         // Smartflo replied slowly but is placing the call: not an error
         Alert.alert('Connecting…', 'Please answer your phone.');
