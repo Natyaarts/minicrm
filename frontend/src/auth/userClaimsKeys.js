@@ -25,6 +25,21 @@ F6yeDLfXrGlxrxIHolCCWC7ZE9JSC2HDqWiO/3DuMHn1ziOSxQ/YSu7thqyPezoZ
 DQANsxxKBHnrG8cCHcljxHkAv98nb58bwqKgbOHu40lrAgMBAAE=
 -----END PUBLIC KEY-----`,
     },
+    // PRODUCTION server (natyaarts.org), RSA-3072. kid = sha256(DER SPKI)[:16].
+    {
+        kid: '7412bc2a6aeff0cd',
+        pem: `-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAmec2hrztoqbyArZ9wQmi
+SO1zPfbpDOXYKSpvbsszk5xbwhELXwOJVe6pbVM5NKQphDBzItRD9dNTikbFAGiE
+kIVyI6vUO1VA6z50GawvdEPGI+hxYqJm43Bmvod0MSRT92D7PR/F2IvAmp8n6cTt
+qkadt0Tc23kceiwW371einHQGnrWM6N8QDjF+v528lCHbrSNcgpH3SbdEv+xpY7Q
+OMn5D7ECXbMArU3JI5od7wW3vGc+ICUGcMyr6lq1bajjmRalgXNzaxwSgWO1tvtA
+BpisBzlhFuhj80yd/0nBgnS+o8cRHN+JebCxoLYJsAsvlhigYeh+Hof4UBhk8Kyo
+QXl/7FBMAsWlOFhhw5L+vJXwNgrC14sCLu035PuZRMRbFYU38tXjKDcnRyve3Fy5
+92Jcv2jhD54hpZDBVRDzy8CGWOBOzlkVE3sn3dHy+uR4AWnj3aba5nweOeuIi82Q
+giH28o+0tjLyB5OGvwrh045lEDqEK+1O4JrIZR6xBmbTAgMBAAE=
+-----END PUBLIC KEY-----`,
+    },
 ];
 // <<< PRODUCTION PUBLIC KEYS <<<
 
