@@ -39,9 +39,29 @@ export const loginUser = async (username, password) => {
     }
     return { success: false, error: 'Login failed' };
   } catch (error) {
-    const errorMsg = error.response?.data?.error || error.response?.data?.detail || 'Server error. Please try again.';
-    return { success: false, error: errorMsg };
+    return { success: false, error: loginErrorMessage(error) };
   }
+};
+
+export const LOGIN_SERVER_ERROR_MESSAGE = 'Server error. Please try again.';
+export const LOGIN_FAILED_MESSAGE = 'Login failed. Please try again.';
+export const LOGIN_NETWORK_ERROR_MESSAGE = "Couldn't reach the server. Please check your connection and try again.";
+export const LOGIN_DEVICE_ERROR_MESSAGE =
+  "Couldn't prepare a secure login on this device. Please update the app or contact support.";
+
+// Message for a failed login. Only a real 5xx is reported as "Server error".
+const loginErrorMessage = (error) => {
+  const res = error?.response;
+  if (res) {
+    const fromServer = res.data?.error || res.data?.detail;
+    if (fromServer) return fromServer;
+    return res.status >= 500 ? LOGIN_SERVER_ERROR_MESSAGE : LOGIN_FAILED_MESSAGE;
+  }
+  // No HTTP response. A request that was sent but got no answer is a connection problem; anything
+  // else failed on the phone before a request was made (e.g. encryption in secureLogin.js).
+  // Error message and stack only: the error never holds the password.
+  console.error('[Login] Failed without an HTTP response:', error?.message, error?.stack);
+  return error?.request || error?.isAxiosError ? LOGIN_NETWORK_ERROR_MESSAGE : LOGIN_DEVICE_ERROR_MESSAGE;
 };
 
 // Stop "Follow-up due" pushes to this phone (see src/hooks/useFollowupPush.ts). Best effort, never throws.
