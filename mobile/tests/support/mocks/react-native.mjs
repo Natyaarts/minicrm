@@ -12,6 +12,13 @@ export const PermissionsAndroid = {
   check: async () => true,
   requestMultiple: async () => ({}),
 };
-export const Alert = { alert() {} };
+// Alert calls are recorded so tests can assert on them
+globalThis.__alerts ??= [];
+export const Alert = { alert(...args) { globalThis.__alerts.push(args); } };
+globalThis.__appState ??= { currentState: 'active' };
+export const AppState = {
+  get currentState() { return globalThis.__appState.currentState; },
+  addEventListener() { return { remove() {} }; },
+};
 // A type in RN, imported without `type` by CallManager; type stripping keeps the import, so export a value
 export const Permission = undefined;

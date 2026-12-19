@@ -3,12 +3,14 @@ import { ActivityIndicator, View } from 'react-native';
 import { router } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { enterApp } from '../src/utils/appEntry';
+import { bootstrapSession } from '../src/auth/userClaims';
 
 /**
  * Startup gate. Shows a spinner instead of the login form while deciding where to go, so an
  * Android restart (process killed while the screen was locked) doesn't look like a logout.
- * The token is not verified here: (tabs)/_layout.tsx calls /auth/me/, and a 401 returns to
- * login through the client.js interceptor.
+ * bootstrapSession() checks the stored signed user claims, re-fetches /auth/me/ when online (offline:
+ * the stored claims are used while their signature is valid) and rejects tampered user data. A 401
+ * returns to login through the client.js interceptor.
  */
 export default function Index() {
   useEffect(() => {
@@ -22,6 +24,18 @@ export default function Index() {
       }
       if (cancelled) return;
       if (!token || !token.trim()) {
+        router.replace('/login');
+        return;
+      }
+      let session = 'invalid';
+      try {
+        session = await bootstrapSession();
+      } catch (e) {
+        console.warn('[Startup] Could not verify the stored session:', e);
+      }
+      if (cancelled) return;
+      if (session !== 'ok') {
+        // 'invalid' / 'expired': the session handlers already cleared it and are showing login
         router.replace('/login');
         return;
       }

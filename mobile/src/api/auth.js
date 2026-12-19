@@ -5,6 +5,17 @@ import { Platform } from 'react-native';
 import { clearActiveCall } from '../utils/ActiveCallSession';
 import { clearLastRoute } from '../utils/lastRoute';
 export { handleSessionExpired } from './session';
+import { SESSION_INVALID_MESSAGE } from './session';
+import { verifyUser, saveUserInfo } from '../auth/userClaims';
+
+// Best effort: revoke the token of a refused login response. fetch, so a 401 can't raise another alert.
+const revokeUnusedToken = (token) => {
+  if (!token) return;
+  fetch(`${client.defaults.baseURL}auth/logout/`, {
+    method: 'POST',
+    headers: { Authorization: `Token ${token}` },
+  }).catch(() => {});
+};
 
 export const loginUser = async (username, password) => {
   try {
@@ -14,12 +25,17 @@ export const loginUser = async (username, password) => {
 
     
     if (response.data && response.data.token) {
-      // Store token and user info
-      await AsyncStorage.setItem('userToken', response.data.token);
-      if (response.data.user && response.data.user.role) {
-        await AsyncStorage.setItem('userInfo', JSON.stringify(response.data.user));
+      // The user data must carry valid signed claims that match it (src/auth/userClaims.js); an edited
+      // login response is refused before anything is stored.
+      const { token, user, user_claims: userClaims } = response.data;
+      const verified = verifyUser({ ...(user || {}), user_claims: userClaims });
+      if (!verified) {
+        revokeUnusedToken(token);
+        return { success: false, error: SESSION_INVALID_MESSAGE };
       }
-      return { success: true, user: response.data.user };
+      await AsyncStorage.setItem('userToken', token);
+      await saveUserInfo(user, userClaims, { reject: false });
+      return { success: true, user: verified };
     }
     return { success: false, error: 'Login failed' };
   } catch (error) {

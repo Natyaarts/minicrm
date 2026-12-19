@@ -12,6 +12,7 @@ import { useSmartfloMissedPush } from '../../src/hooks/useSmartfloMissedPush';
 import NotificationBell from '../../components/NotificationBell';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import client from '../../src/api/client';
+import { loadVerifiedUserAndRefresh } from '../../src/auth/userClaims';
 
 // You can explore the built-in icon families and icons on the web at https://icons.expo.fyi/
 function TabBarIcon(props: {
@@ -41,23 +42,8 @@ export default function TabLayout() {
         return;
       }
 
-      const cached = await AsyncStorage.getItem('userInfo');
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          if (parsed && (parsed.role || parsed.username)) {
-            setUser(parsed);
-          }
-        } catch (parseErr) {
-          console.warn('[TabLayout] Failed to parse cached userInfo:', parseErr);
-        }
-      }
-
-      const res = await client.get('/auth/me/');
-      if (res.data && res.data.role && (res.data.username || res.data.id)) {
-        setUser(res.data);
-        await AsyncStorage.setItem('userInfo', JSON.stringify(res.data));
-      }
+      // Stored verified user first, then /auth/me/ (signed claims verified; tampered data logs out)
+      await loadVerifiedUserAndRefresh(setUser);
     } catch (err) {
       console.log('[TabLayout] Failed to refresh user details from API, keeping cached state:', err);
     }

@@ -9,6 +9,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { FontAwesome5 } from '@expo/vector-icons';
 import { clockIn, clockOut, getAttendanceStatus } from '../../src/api/attendance';
 import client from '../../src/api/client';
+import { loadVerifiedUserAndRefresh, loadVerifiedUser } from '../../src/auth/userClaims';
 import Colors from '@/constants/Colors';
 import { syncMissingRecordings } from '../../src/utils/SyncManager';
 
@@ -87,7 +88,7 @@ export default function AttendanceScreen() {
     try {
       const token = await AsyncStorage.getItem('userToken');
       if (!token) return;
-      const cached = JSON.parse((await AsyncStorage.getItem('userInfo')) || 'null');
+      const cached = await loadVerifiedUser();
       if (!showsMentorFollowups(cached?.role) && !isAdminRole(cached?.role)) return;
       const res = await client.get('/students/my_followups/', { params: { days: 7 } });
       setMentorFollowups((res.data?.results || []).slice(0, 10));
@@ -113,23 +114,8 @@ export default function AttendanceScreen() {
         return;
       }
 
-      const cached = await AsyncStorage.getItem('userInfo');
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          if (parsed && (parsed.role || parsed.username)) {
-            setUser(parsed);
-          }
-        } catch (parseErr) {
-          console.warn('[Dashboard] Failed to parse cached userInfo:', parseErr);
-        }
-      }
-
-      const res = await client.get('/auth/me/');
-      if (res.data && res.data.role && (res.data.username || res.data.id)) {
-        setUser(res.data);
-        await AsyncStorage.setItem('userInfo', JSON.stringify(res.data));
-      }
+      // Stored verified user first, then /auth/me/ (signed claims verified; tampered data logs out)
+      await loadVerifiedUserAndRefresh(setUser);
     } catch (err) {
       console.log('[Dashboard] Failed to refresh user details from API, keeping cached state:', err);
     }

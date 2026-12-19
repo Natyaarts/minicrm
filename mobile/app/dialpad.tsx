@@ -10,6 +10,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { Audio } from 'expo-av';
 import client from '../src/api/client';
+import { loadVerifiedUserAndRefresh } from '../src/auth/userClaims';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { addStudentFeedback, uploadFeedbackRecording } from '../src/api/mentors';
 import { saveActiveCall, getActiveCall, updateActiveCall, clearActiveCall, getCurrentUserKey, isSessionForUser } from '../src/utils/ActiveCallSession';
@@ -230,25 +231,8 @@ const Dialpad = () => {
 
   const loadUser = async () => {
     try {
-      const cached = await AsyncStorage.getItem('userInfo');
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          if (parsed && (parsed.role || parsed.username)) {
-            setUser(parsed);
-          }
-        } catch (parseErr) {
-          console.warn('[Dialpad] Failed to parse cached userInfo:', parseErr);
-        }
-      }
-      const token = await AsyncStorage.getItem('userToken');
-      if (token) {
-        const res = await client.get('/auth/me/');
-        if (res.data && res.data.role && (res.data.username || res.data.id)) {
-          setUser(res.data);
-          await AsyncStorage.setItem('userInfo', JSON.stringify(res.data));
-        }
-      }
+      // Stored verified user first, then /auth/me/ (signed claims verified; tampered data logs out)
+      await loadVerifiedUserAndRefresh(setUser);
     } catch (err) {
       console.log('[Dialpad] Failed to refresh user details from API, keeping cached state:', err);
     } finally {

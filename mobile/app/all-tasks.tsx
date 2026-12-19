@@ -7,6 +7,7 @@ import { FontAwesome5 } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import client from '../src/api/client';
+import { loadVerifiedUser } from '../src/auth/userClaims';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const MENTOR_SIDE_ROLES = ['MENTOR', 'ACADEMIC', 'ACADEMIC_COORDINATOR', 'TEACHER', 'STUDENT'];
@@ -30,7 +31,7 @@ export default function AllTasksScreen() {
   useEffect(() => {
     (async () => {
       try {
-        const cached = JSON.parse((await AsyncStorage.getItem('userInfo')) || 'null');
+        const cached = await loadVerifiedUser();
         setCanViewTeam(Boolean(cached?.is_manager) && !MENTOR_SIDE_ROLES.includes(cached?.role));
       } catch {
         setCanViewTeam(false);

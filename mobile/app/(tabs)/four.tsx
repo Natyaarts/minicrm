@@ -11,6 +11,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { Audio } from 'expo-av';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import client from '../../src/api/client';
+import { loadVerifiedUser } from '../../src/auth/userClaims';
 import {
   getMentorBatches,
   getMentorStudents,
@@ -357,8 +358,8 @@ export default function MentorsScreen() {
   }, [loadBatches]);
 
   useEffect(() => {
-    AsyncStorage.getItem('userInfo')
-      .then(v => setRole(String(JSON.parse(v || 'null')?.role || '').toUpperCase().trim()))
+    loadVerifiedUser()
+      .then(u => setRole(String(u?.role || '').toUpperCase().trim()))
       .catch(() => {});
   }, []);
 

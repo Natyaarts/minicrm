@@ -8,6 +8,7 @@ class UsersConfig(AppConfig):
 
     def ready(self):
         from django.conf import settings
+        from . import checks  # noqa: F401  registers the USER_CLAIMS_PRIVATE_KEY system check
 
         # Login nonces must be visible to every worker process; a per-process cache breaks that.
         backend = settings.CACHES.get('default', {}).get('BACKEND', '')
