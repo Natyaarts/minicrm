@@ -1,0 +1,26 @@
+# Daily sales call report to the CEO on WhatsApp (call_reports send_daily_call_report).
+# Started every 5 minutes by minicrm-daily-call-report.timer. The command itself decides when to send
+# (CALL_REPORT_SEND_TIME..CALL_REPORT_CUTOFF_TIME IST, once per day); every other run exits in well under a second.
+# Does nothing unless CALL_REPORT_ENABLED=True in the .env. Does not touch minicrm-backend.service or
+# minicrm-smartflo-sync.service: the CDR sync it runs first takes the same /tmp/minicrm-smartflo-sync.lock
+# (flock) from Python, so the two syncs never overlap. No PrivateTmp=, so both units see the same /tmp.
+#
+# Install (not done automatically): see README.md, "Daily sales call report (WhatsApp)".
+# Check: systemctl list-timers | grep daily-call ; journalctl -u minicrm-daily-call-report -n 50
+
+[Unit]
+Description=MiniCRM - daily sales call report (WhatsApp)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Same user, folder, .env and venv as minicrm-smartflo-sync.service
+User=ubuntu
+WorkingDirectory=/home/ubuntu/minicrm-release/backend
+EnvironmentFile=-/home/ubuntu/minicrm-release/backend/.env
+# flock -n: if the previous run is still going, this run exits immediately instead of overlapping
+ExecStart=/usr/bin/flock -n /tmp/minicrm-daily-call-report.lock /home/ubuntu/minicrm-release/backend/venv/bin/python manage.py send_daily_call_report
+# CDR sync for the whole day + up to 90 s waiting for the shared lock + send
+TimeoutStartSec=900
+Nice=5

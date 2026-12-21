@@ -19,3 +19,4 @@ google-auth-oauthlib
 razorpay==2.0.1
 redis
 cryptography>=42
+Pillow>=10.1

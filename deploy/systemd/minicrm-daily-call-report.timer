@@ -1,0 +1,15 @@
+# Runs minicrm-daily-call-report.service every 5 minutes. The send time lives in the .env
+# (CALL_REPORT_SEND_TIME, default 21:00 IST), not here, so changing it needs no systemd change.
+# A failed send is retried on the next runs (up to CALL_REPORT_MAX_ATTEMPTS) until the cutoff.
+
+[Unit]
+Description=MiniCRM - run the daily sales call report check every 5 minutes
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+AccuracySec=1s
+Unit=minicrm-daily-call-report.service
+
+[Install]
+WantedBy=timers.target

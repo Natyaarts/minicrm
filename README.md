@@ -793,3 +793,126 @@ The command is run every minute by a systemd timer. Unit files: `deploy/systemd/
 Optional: `EXPO_ACCESS_TOKEN` in the environment file, only if "enhanced push security" is turned on for the Expo project.
 Read-only check for web reminders saved before the timezone fix:
 `venv/bin/python manage.py list_suspect_task_times --before "YYYY-MM-DD HH:MM"` (IST).
+
+## Daily sales call report (WhatsApp via Interakt)
+Every day at `CALL_REPORT_SEND_TIME` (default 21:00 IST) the CEO gets one WhatsApp template message through
+**Interakt** (`daily_sales_call_report`): an image table of each salesperson's Smartflo calls since 00:00 IST
+(Name, Outgoing, Incoming, Connected, Not picked up, Missed, Talk time, TOTAL) plus the totals in the text.
+Code: `backend/call_reports/`. Command: `python manage.py send_daily_call_report`. **Off by default.**
+
+- Calls: Smartflo call rows linked to a `SmartfloCall`, sales roles only. Superadmin calls are left out
+  (footnote "+N admin calls"). Not picked up = outgoing not answered (including the salesperson not answering
+  their own leg); Missed = incoming not answered. Connected + Not picked up + Missed = Total.
+- Before building, the existing Smartflo CDR sync runs for today (same lock as `minicrm-smartflo-sync`).
+  If it fails the report is still sent and the alert users are told. After sending, a read-only comparison with
+  Smartflo's call records goes to the send log and, if different, to the alert users (never to the CEO).
+- Image: uploaded to a **private** S3 bucket under a random name (`<prefix><32 random chars>.png`, encrypted, no
+  ACL, never public). Interakt gets a pre-signed GET link valid for 24 hours. The link and the Interakt key are
+  never stored, printed or logged; the send log keeps only the S3 key.
+- Send log (Django admin, "Daily call report sends"): **ACCEPTED** = Interakt accepted and queued the message and
+  returned its message id. It is *not* a delivery receipt (delivery webhooks are not received yet).
+  Clear rejections (HTTP 400 / 401 / 429 / other 4xx, S3 upload failure, no connection at all) = FAILED, retried
+  every 5 minutes up to `CALL_REPORT_MAX_ATTEMPTS` until the cutoff. A timeout or Interakt 5xx = UNKNOWN, never
+  resent automatically (check Interakt, then `--date YYYY-MM-DD --force`).
+- Alerts (bell + push) go ONLY to the active CRM users named in `CALL_REPORT_ALERT_USERNAMES`, never to every
+  SUPER_ADMIN (the CEO is one). If it is empty or matches no active user, nobody is alerted, an error is written
+  to the log (`journalctl`) and the report is still sent; there is no fallback to the superadmins. `--dry-run`
+  prints who gets alerts and warns about an empty list or an unknown username.
+  The same alert goes at most once per 12 hours. Alerts: sync failed, not sent
+  (with the `--force` resend command), status unknown, CDR difference, settings error (a bad `.env` value stops
+  the scheduled run), and not sent by the cutoff. That last one is checked once per day, by the first run after
+  the cutoff, or by the first run the next day if the server was down over the cutoff. It is never sent for a
+  skipped weekday or for days before the feature was switched on (the first run that sees
+  `CALL_REPORT_ENABLED=true` records the time; switching it off clears it).
+
+### Interakt template (Interakt dashboard, once)
+Create and get approved a **Utility** template with an **Image** header, language English, 7 body variables in
+this order: date, up-to time, total, connected, not picked up, missed, talk time. For example:
+```
+Sales calls for {{1}}, up to {{2}} IST.
+Total {{3}} | Connected {{4}} | Not picked up {{5}} | Missed {{6}} | Talk time {{7}}
+```
+`CALL_REPORT_TEMPLATE_NAME` is the template's **code name** (the part of the template URL between `template/` and
+`/view`). The CEO's number must have agreed to receive these messages. Public APIs need a Growth plan or higher.
+
+### Private S3 bucket (AWS console, once)
+1. A bucket (e.g. in `ap-south-1`) with **Block all public access ON** and "Bucket owner enforced" (ACLs disabled).
+   The existing media bucket (`AWS_STORAGE_BUCKET_NAME`, if `USE_AWS_S3=True`) can be reused with its own prefix,
+   but a separate bucket is cleaner.
+2. An IAM user (or role) limited to this prefix; put its keys in `CALL_REPORT_AWS_ACCESS_KEY_ID` /
+   `CALL_REPORT_AWS_SECRET_ACCESS_KEY`. Use long-lived user keys: a pre-signed link stops working when the
+   credentials that signed it expire (temporary role credentials can be shorter than 24 hours).
+   ```json
+   {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["s3:PutObject", "s3:GetObject"],
+     "Resource": "arn:aws:s3:::BUCKET/daily-call-reports/*"}]}
+   ```
+3. Lifecycle rule: delete old report images after 7 days.
+   ```json
+   {"Rules": [{"ID": "delete-daily-call-reports", "Status": "Enabled",
+     "Filter": {"Prefix": "daily-call-reports/"}, "Expiration": {"Days": 7}}]}
+   ```
+   `aws s3api put-bucket-lifecycle-configuration --bucket BUCKET --lifecycle-configuration file://lifecycle.json`
+   (this REPLACES the bucket's lifecycle rules: on a shared bucket add the rule to the existing ones instead).
+
+### .env settings
+systemd reads this file too (`EnvironmentFile`) and does NOT strip comments after a value, so keep every comment
+on its own line. `CALL_REPORT_ENABLED=True  # on` would make the setting invalid: the run stops and alerts the alert users.
+```
+# The on/off switch: true, false, 1, 0 or empty (= off). Anything else stops the run with a settings alert.
+CALL_REPORT_ENABLED=False
+# CEO. Indian (+91) mobiles only, comma separated.
+CALL_REPORT_RECIPIENTS=+91XXXXXXXXXX
+# Used by --test.
+CALL_REPORT_TEST_RECIPIENTS=+91YYYYYYYYYY
+# IST.
+CALL_REPORT_SEND_TIME=21:00
+# IST. Nothing is sent from then on.
+CALL_REPORT_CUTOFF_TIME=23:30
+# e.g. Sun  or  Sat,Sun   (empty = every day)
+CALL_REPORT_SKIP_WEEKDAYS=
+CALL_REPORT_MAX_ATTEMPTS=3
+# CRM usernames (comma separated) that get the technical alerts. Not the CEO. Empty = nobody is alerted.
+CALL_REPORT_ALERT_USERNAMES=tech_admin_username
+# Interakt template code name.
+CALL_REPORT_TEMPLATE_NAME=daily_sales_call_report
+# Interakt > Developer Settings, exactly as shown.
+INTERAKT_API_KEY=...
+CALL_REPORT_S3_BUCKET=...
+CALL_REPORT_S3_REGION=ap-south-1
+# Optional. Set both or neither; without them the main AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY are used.
+CALL_REPORT_AWS_ACCESS_KEY_ID=...
+CALL_REPORT_AWS_SECRET_ACCESS_KEY=...
+```
+Optional: `CALL_REPORT_TEMPLATE_LANG` (en), `CALL_REPORT_S3_PREFIX` (daily-call-reports/),
+`CALL_REPORT_IMAGE_URL_HOURS` (24), `CALL_REPORT_STUCK_MINUTES` (15), `CALL_REPORT_SYNC_LOCK_WAIT_SECONDS` (90),
+`CALL_REPORT_FONT_PATH`, `INTERAKT_API_URL`.
+
+### Server steps (as the deploy user, in `/home/ubuntu/minicrm-release/backend`)
+1. Install and migrate (adds the send-log table only):
+   ```bash
+   cd /home/ubuntu/minicrm-release/backend
+   venv/bin/pip install -r requirements.txt
+   venv/bin/python manage.py migrate call_reports
+   ls /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf || sudo apt-get install -y fonts-dejavu-core
+   ```
+2. Dry run (no Interakt or AWS keys needed; no upload, no send, no database writes). Check the
+   "Alerts (bell + push) go to:" line: it must list your technical admins, not the CEO, with no WARNING:
+   ```bash
+   venv/bin/python manage.py send_daily_call_report --dry-run --out /tmp/call_report.png
+   ```
+3. Test send to your own number (works with `CALL_REPORT_ENABLED=False`; the CEO gets nothing; writes one
+   "test" send-log row and one private S3 image):
+   ```bash
+   venv/bin/python manage.py send_daily_call_report --test --to +91YYYYYYYYYY
+   ```
+4. Install the timer (the job does nothing while the switch is off):
+   ```bash
+   sudo cp ../deploy/systemd/minicrm-daily-call-report.service ../deploy/systemd/minicrm-daily-call-report.timer /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now minicrm-daily-call-report.timer
+   systemctl list-timers minicrm-daily-call-report.timer
+   ```
+5. Switch on: set `CALL_REPORT_ENABLED=True` and `CALL_REPORT_RECIPIENTS` in `.env` (read at each run; no restart).
+6. Logs: `journalctl -u minicrm-daily-call-report.service --since today --no-pager`
+7. Switch off: `CALL_REPORT_ENABLED=False` in `.env` (next run does nothing), or stop the job entirely:
+   `sudo systemctl disable --now minicrm-daily-call-report.timer`
