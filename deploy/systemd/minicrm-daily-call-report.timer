@@ -1,5 +1,5 @@
 # Runs minicrm-daily-call-report.service every 5 minutes. The send time lives in the .env
-# (CALL_REPORT_SEND_TIME, default 21:00 IST), not here, so changing it needs no systemd change.
+# (CALL_REPORT_SEND_TIME, default 17:35 IST), not here, so changing it needs no systemd change.
 # A failed send is retried on the next runs (up to CALL_REPORT_MAX_ATTEMPTS) until the cutoff.
 
 [Unit]

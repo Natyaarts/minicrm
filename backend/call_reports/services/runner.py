@@ -6,8 +6,10 @@ The daily sales call report run (call_reports send_daily_call_report). Order of 
    server was down over its cutoff; weekday and window (CALL_REPORT_SEND_TIME <= now < CALL_REPORT_CUTOFF_TIME,
    IST); after the cutoff, today's report checked once.
 3. A log row per recipient; nothing to do once every row is ACCEPTED / UNKNOWN / out of attempts.
-4. The existing Smartflo CDR sync for today (shared lock). A failure alerts admins; the report still goes out.
-5. Numbers (daily_calls), PNG (report_image), one image upload, then one claim + send per recipient.
+4. The existing Smartflo CDR sync for the report's whole window (shared lock). A failure alerts admins; the
+   report still goes out.
+5. Numbers and text (daily_calls; fixed window: previous day 17:30 up to, not including, 17:30 IST), then one
+   claim + text-only send per recipient. More people than template lines: admins are alerted.
 6. After every send of the run: the read-only CDR comparison -> send log + admin alert. Any error there is
    only recorded: the CEO messages have already gone.
 """
@@ -20,7 +22,7 @@ from django.utils import timezone
 
 from ..conf import IST, mask_number
 from ..models import DailyCallReportSend, DailyCallReportState
-from . import alerts, cdr_compare, cdr_today, daily_calls, image_store, interakt, report_image
+from . import alerts, cdr_compare, cdr_today, daily_calls, interakt
 
 logger = logging.getLogger(__name__)
 
@@ -106,11 +108,8 @@ def _finish(row_id, **fields):
         updated_at=timezone.now(), **fields)
 
 
-def send_rows(cfg, rows, report, png, now, write=None):
-    """Claim and send each row. Returns {'accepted': [...ids], 'failed': [...], 'unknown': [...], 'skipped': [...]}.
-
-    One image per run, shared by its recipients: uploaded to the private bucket after the claim, its pre-signed
-    link passed to Interakt and then dropped (never stored, printed or logged)."""
+def send_rows(cfg, rows, report, now, write=None):
+    """Claim and send each row. Returns {'accepted': [...ids], 'failed': [...], 'unknown': [...], 'skipped': [...]}."""
     result = {'accepted': [], 'failed': [], 'unknown': [], 'skipped': []}
     claimed = [row for row in rows if claim(row.pk, cfg.max_attempts if not row.is_test else 1, now)]
     result['skipped'] = [row.pk for row in rows if row not in claimed]
@@ -118,24 +117,12 @@ def send_rows(cfg, rows, report, png, now, write=None):
         return result
     DailyCallReportSend.objects.filter(pk__in=[r.pk for r in claimed]).update(snapshot=report)
 
-    try:
-        key, image_url = image_store.upload_png(cfg, png)
-    except image_store.ImageStoreError as exc:
-        # Nothing was sent to anyone: a clear failure, retried on the next runs within the attempt limit
-        error = image_store.redact(exc, cfg)
-        for row in claimed:
-            _finish(row.pk, status=DailyCallReportSend.FAILED, last_error=error)
-            result['failed'].append(row.pk)
-        logger.warning('[call_report] %s: image upload failed: %s', report['date'], error)
-        return result
-    DailyCallReportSend.objects.filter(pk__in=[r.pk for r in claimed]).update(image_key=key)
-
     params = daily_calls.template_params(report)
     for row in claimed:
         try:
-            message_id = interakt.send_template(cfg, row.recipient, image_url, params, callback_data=row.pk)
+            message_id = interakt.send_template(cfg, row.recipient, params, callback_data=row.pk)
         except interakt.InteraktError as exc:
-            error = image_store.redact(exc.message, cfg, (image_url,))
+            error = interakt.redact(exc.message, cfg)
             outcome = 'failed' if exc.retryable else 'unknown'
             _finish(row.pk, status=DailyCallReportSend.FAILED if exc.retryable else DailyCallReportSend.UNKNOWN,
                     last_error=error)
@@ -148,7 +135,6 @@ def send_rows(cfg, rows, report, png, now, write=None):
             if write:
                 write(f"accepted by Interakt for {mask_number(row.recipient)} (message id {message_id}; "
                       'delivery is not confirmed by this run)')
-    del image_url
     return result
 
 
@@ -224,7 +210,7 @@ def run_comparison(report, row_ids):
     """Never raises."""
     try:
         result = cdr_compare.compare(datetime.datetime.fromisoformat(report['window_start']),
-                                     datetime.datetime.fromisoformat(report['up_to']))
+                                     datetime.datetime.fromisoformat(report['window_end']))
     except Exception as exc:
         logger.warning('[call_report] CDR comparison for %s failed: %s', report['date'], exc)
         result = {'status': 'error', 'error': str(getattr(exc, 'message', '') or exc)[:500]}
@@ -242,15 +228,22 @@ def run_comparison(report, row_ids):
 # ---- entry points ----------------------------------------------------------------------------------------------
 
 def build(cfg, report_date, now):
-    report = daily_calls.build_report(report_date, now)
-    png = report_image.render_png(report, font_path=cfg.font_path)
-    return report, png
+    start, end = cfg.window(report_date)
+    return daily_calls.build_report(report_date, start, end, now)
+
+
+def alert_too_many_people(report):
+    if report['others']:
+        alerts.notify_admins(
+            f"{report['date']} more than {daily_calls.PERSON_LINES} people",
+            f"{report['people']} people are in the report but the template has {daily_calls.PERSON_LINES} lines: "
+            f"the last line combines {report['others']} of them (\"+{report['others']} others\"). "
+            'Add lines to the template (and the code) to list everyone.', level='WARNING')
 
 
 def run_scheduled(cfg, now=None, report_date=None, force=False, write=None):
     """The timer run (and --date / --force). Returns a short outcome string."""
     write = write or (lambda line: None)
-    real_clock = now is None  # tests pass a fixed now; a real run builds "up to" the moment after the sync
     now = now or timezone.now()
     local = now_ist(now)
     sweep_stuck(cfg, now)
@@ -259,9 +252,6 @@ def run_scheduled(cfg, now=None, report_date=None, force=False, write=None):
     if not cfg.enabled:
         return 'off: CALL_REPORT_ENABLED is false'
     manual = report_date is not None or force
-    report_date = report_date or local.date()
-    if report_date > local.date():
-        return f'nothing to do: {report_date} is in the future'
     if not manual:
         # No run after yesterday's cutoff (server down until after midnight): check it now, once
         check_missed(cfg, local.date() - datetime.timedelta(days=1),
@@ -269,16 +259,20 @@ def run_scheduled(cfg, now=None, report_date=None, force=False, write=None):
         ok, reason = cfg.in_window(local)
         if not ok:
             if local.time() >= cfg.cutoff_time:
-                check_missed(cfg, report_date)
+                check_missed(cfg, local.date())
             return f'nothing to do: {reason}'
+    report_date = report_date or cfg.latest_report_date(local)
+    start, end = cfg.window(report_date)
+    if end > now:
+        return (f'nothing to do: the {report_date} window ends at {cfg.window_end:%H:%M} IST on {report_date} '
+                '(not finished yet)')
     if not cfg.recipients:
         alerts.notify_admins('no recipients', 'CALL_REPORT_ENABLED is on but CALL_REPORT_RECIPIENTS is empty.')
         return 'not sent: CALL_REPORT_RECIPIENTS is empty'
     if not cfg.whatsapp_configured:
         alerts.notify_admins('Interakt not configured',
-                             'CALL_REPORT_ENABLED is on but INTERAKT_API_KEY, CALL_REPORT_TEMPLATE_NAME or '
-                             'CALL_REPORT_S3_BUCKET is missing.')
-        return 'not sent: Interakt / S3 is not configured'
+                             'CALL_REPORT_ENABLED is on but INTERAKT_API_KEY or CALL_REPORT_TEMPLATE_NAME is missing.')
+        return 'not sent: Interakt is not configured'
 
     with transaction.atomic():
         rows = ensure_rows(report_date, cfg.recipients)
@@ -288,8 +282,7 @@ def run_scheduled(cfg, now=None, report_date=None, force=False, write=None):
     if not todo:
         return f'nothing to do: the {report_date} report is already accepted by Interakt (or waiting for an admin)'
 
-    sync = cdr_today.sync_today(cfg, report_date, now) if report_date == local.date() else {
-        'status': 'skipped', 'reason': 'not today'}
+    sync = cdr_today.sync_window(cfg, report_date, start, end, now)
     DailyCallReportSend.objects.filter(pk__in=[r.pk for r in todo]).update(cdr_sync=sync)
     write(f"CDR sync: {sync['status']}{' - ' + sync.get('error', sync.get('reason', '')) if sync['status'] != 'ok' else ''}")
     if sync['status'] == 'failed':
@@ -297,8 +290,9 @@ def run_scheduled(cfg, now=None, report_date=None, force=False, write=None):
                              f"The call-records sync before the report failed ({sync.get('error', '')[:200]}). "
                              'The report will still be sent; late calls may be missing from it.')
 
-    report, png = build(cfg, report_date, timezone.now() if real_clock else now)
-    result = send_rows(cfg, todo, report, png, now, write=write)
+    report = build(cfg, report_date, now)
+    alert_too_many_people(report)
+    result = send_rows(cfg, todo, report, now, write=write)
     _alert_send_problems(cfg, result, report_date)
 
     if result['accepted']:
@@ -309,15 +303,15 @@ def run_scheduled(cfg, now=None, report_date=None, force=False, write=None):
 
 def run_test(cfg, recipients, now=None, report_date=None, write=None):
     """--test: real send to the test number(s) only. Works with the feature switched off; never touches the
-    CEO's rows; no CDR sync, no comparison; one attempt per row."""
+    CEO's rows; no CDR sync, no comparison, no alerts; one attempt per row. Default: the last finished window."""
     now = now or timezone.now()
-    report_date = report_date or now_ist(now).date()
+    report_date = report_date or cfg.latest_report_date(now_ist(now))
     if not cfg.whatsapp_configured:
-        return 'not sent: Interakt / S3 is not configured'
-    report, png = build(cfg, report_date, now)
+        return 'not sent: Interakt is not configured'
+    report = build(cfg, report_date, now)
     rows = [DailyCallReportSend.objects.create(report_date=report_date, recipient=n, is_test=True)
             for n in recipients]
-    result = send_rows(cfg, rows, report, png, now, write=write)
+    result = send_rows(cfg, rows, report, now, write=write)
     for row in DailyCallReportSend.objects.filter(pk__in=result['failed'] + result['unknown']):
         if write:
             write(f"test send to {mask_number(row.recipient)}: {row.status} - {row.last_error}")

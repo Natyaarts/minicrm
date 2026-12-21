@@ -1,6 +1,7 @@
 """
 Before the report is built: run the EXISTING Smartflo call-records sync (telephony.services.cdr.sync_window,
-unchanged) for today, 00:00 IST to now, so calls whose webhooks are late or lost are counted.
+unchanged) for the report's whole window (previous day 17:30 to 17:30 IST, or up to now if that is earlier),
+so calls whose webhooks are late or lost are counted.
 
 Shared lock: minicrm-smartflo-sync.service runs `flock -n /tmp/minicrm-smartflo-sync.lock ...`. flock(1) and
 Python's fcntl.flock both use the flock(2) system call, so holding the same file here means the two syncs
@@ -18,8 +19,6 @@ import time
 
 from django.conf import settings
 from django.utils import timezone
-
-from .daily_calls import day_bounds
 
 logger = logging.getLogger(__name__)
 
@@ -73,12 +72,13 @@ def open_lock_file(path):
                             'minicrm-smartflo-sync.service)') from exc
 
 
-def sync_today(cfg, report_date, now):
+def sync_window(cfg, report_date, start, end, now):
+    """Sync the Smartflo call records of [start, min(end, now))."""
     if not getattr(settings, 'SMARTFLO_ENABLED', False):
         return {'status': 'skipped', 'reason': 'SMARTFLO_ENABLED is off'}
-    start, _ = day_bounds(report_date)
-    if now <= start:
-        return {'status': 'skipped', 'reason': 'not today'}
+    end = min(end, now)
+    if end <= start:
+        return {'status': 'skipped', 'reason': 'the window has not started'}
     began = timezone.now()
     try:
         with shared_sync_lock(cfg.sync_lock_path, cfg.sync_lock_wait_seconds) as held:
@@ -88,7 +88,7 @@ def sync_today(cfg, report_date, now):
                 return {'status': 'busy', 'reason': f'the 15-minute Smartflo sync still held the lock after '
                                                     f'{cfg.sync_lock_wait_seconds}s'}
             from telephony.services import cdr
-            summary = cdr.sync_window(start, now)
+            summary = cdr.sync_window(start, end)
     except LockFileError as exc:  # permissions on the shared lock: the sync is skipped, never run unlocked
         logger.warning('[call_report] CDR sync for %s not run: %s', report_date, exc)
         return {'status': 'failed', 'error': str(exc)[:500], 'reason': 'lock_permission'}
@@ -96,4 +96,4 @@ def sync_today(cfg, report_date, now):
         logger.warning('[call_report] CDR sync for %s failed: %s', report_date, exc)
         return {'status': 'failed', 'error': str(getattr(exc, 'message', '') or exc)[:500],
                 'seconds': round((timezone.now() - began).total_seconds(), 1)}
-    return {'status': 'ok', 'summary': summary, 'seconds': round((timezone.now() - began).total_seconds(), 1)}
+    return {'status': 'ok', 'summary': summary, 'from': start.isoformat(), 'to': end.isoformat(), 'seconds': round((timezone.now() - began).total_seconds(), 1)}

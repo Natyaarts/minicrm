@@ -1,7 +1,5 @@
 """Alerts go only to CALL_REPORT_ALERT_USERNAMES: never to every superadmin (the CEO is one), never a fallback."""
 import io
-import os
-import tempfile
 from unittest import mock
 
 from django.core.management import CommandError, call_command
@@ -12,12 +10,11 @@ from call_reports.services import alerts, runner
 from notifications.models import DeviceToken, Notification
 from telephony.models import SmartfloCall as SC
 
-from .base import CEO, DAY, FakeS3, InteraktMock, ReportTestCase, ist
+from .base import CEO, DAY, InteraktMock, ReportTestCase, ist
 
 PUSH = 'notifications.push.send_expo_batch'
 POST = 'call_reports.services.interakt.requests.post'
-S3 = 'call_reports.services.image_store._client'
-SYNC = 'call_reports.services.cdr_today.sync_today'
+SYNC = 'call_reports.services.cdr_today.sync_window'
 COMPARE = 'call_reports.services.cdr_compare.compare'
 
 
@@ -97,9 +94,9 @@ class ReportStillSentTests(ReportTestCase):
     @override_settings(CALL_REPORT_ALERT_USERNAMES='')
     def test_no_alert_users_the_report_is_still_sent(self):
         fake = InteraktMock()
-        with mock.patch(POST, side_effect=fake), mock.patch(S3, return_value=FakeS3()), \
+        with mock.patch(POST, side_effect=fake), \
                 self.assertLogs('call_reports.services.alerts', 'ERROR') as logs:
-            runner.run_scheduled(self.cfg(), now=ist(DAY, 21, 0))
+            runner.run_scheduled(self.cfg(), now=ist(DAY, 17, 35))
         self.assertEqual(fake.sent_to, [CEO[3:]])
         self.assertEqual(Log.objects.get().status, Log.ACCEPTED)
         self.assertIn('Smartflo sync failed', '\n'.join(logs.output))
@@ -108,8 +105,8 @@ class ReportStillSentTests(ReportTestCase):
 
     def test_ceo_superadmin_never_alerted_by_a_run(self):
         fake = InteraktMock()
-        with mock.patch(POST, side_effect=fake), mock.patch(S3, return_value=FakeS3()):
-            runner.run_scheduled(self.cfg(), now=ist(DAY, 21, 0))
+        with mock.patch(POST, side_effect=fake):
+            runner.run_scheduled(self.cfg(), now=ist(DAY, 17, 35))
         self.assertEqual(Notification.objects.filter(user=self.ceo).count(), 0)
         self.assertEqual(Notification.objects.filter(user=self.superadmin).count(), 1)   # 'boss' is listed
         self.assertNotIn('ExponentPushToken[ceo-phone]',
@@ -126,8 +123,7 @@ class ReportStillSentTests(ReportTestCase):
 class DryRunAlertListTests(ReportTestCase):
     def dry(self):
         out = io.StringIO()
-        call_command('send_daily_call_report', '--dry-run', '--out', os.path.join(tempfile.mkdtemp(), 'r.png'),
-                     stdout=out)
+        call_command('send_daily_call_report', '--dry-run', stdout=out)
         return out.getvalue()
 
     def test_prints_the_alert_users(self):

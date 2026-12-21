@@ -39,12 +39,10 @@ class DailyCallReportSend(models.Model):
                                        help_text='When Interakt accepted the message (not when it was delivered)')
     message_id = models.CharField(max_length=128, blank=True, default='',
                                   help_text='Interakt message id (accepted / queued, not a delivery receipt)')
-    image_key = models.CharField(max_length=300, blank=True, default='',
-                                 help_text='S3 key of the report image (private; the signed link is never stored)')
     last_error = models.TextField(blank=True, default='')
     exhausted_alert_sent = models.BooleanField(default=False)
     snapshot = models.JSONField(default=dict, blank=True,
-                                help_text='The numbers in the message (rows, totals, up-to time)')
+                                help_text='The window, numbers and exact message text sent')
     cdr_sync = models.JSONField(default=dict, blank=True, help_text='Result of the CDR sync run before building')
     cdr_compare = models.JSONField(default=dict, blank=True, help_text='Read-only Smartflo CDR comparison')
     history = models.JSONField(default=list, blank=True, help_text='Forced resends and status corrections')

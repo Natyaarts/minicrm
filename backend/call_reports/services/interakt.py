@@ -4,7 +4,7 @@ Interakt template send (https://www.interakt.shop/resource-center/how-to-send-wh
     POST https://api.interakt.ai/v1/public/message/
     Authorization: Basic <INTERAKT_API_KEY>        (the key exactly as shown in Developer Settings; not re-encoded)
     {"countryCode": "+91", "phoneNumber": "<10 digits>", "type": "Template", "callbackData": "<send-log id>",
-     "template": {"name": <code name>, "languageCode": "en", "headerValues": [<image link>], "bodyValues": [7 values]}}
+     "template": {"name": <code name>, "languageCode": "en", "bodyValues": [16 values]}}     (text only: no header)
     -> 201 {"result": true, "message": "...", "id": "<message id>"}
 
 The id means Interakt ACCEPTED (queued) the message, not that WhatsApp delivered it.
@@ -14,11 +14,9 @@ Outcome rules (a retry must never send the report twice):
   made at all (DNS failure, connection refused): Interakt certainly did not queue it.
 - InteraktOutcomeUnknown (never retried automatically): any timeout, HTTP 5xx, a dropped connection after the
   request was sent, or a success status without {"result": true, "id": ...}.
-The API key and the signed image link are removed from every error text (image_store.redact).
+The API key is removed from every error text (redact).
 """
 import requests
-
-from .image_store import redact
 
 CONNECT_TIMEOUT = 10
 READ_TIMEOUT = 30
@@ -40,6 +38,15 @@ class InteraktOutcomeUnknown(InteraktError):
     retryable = False
 
 
+def redact(text, cfg, extra=()):
+    """Removes the Interakt key (and any extra values) from text."""
+    text = str(text or '')
+    for value in (*cfg.secrets, *extra):
+        if value:
+            text = text.replace(value, '***')
+    return text[:1000]
+
+
 def split_indian_number(e164):
     """'+919876543210' -> ('+91', '9876543210'). Recipients are checked to be +91 mobiles in conf.py."""
     if not (e164.startswith('+91') and len(e164) == 13 and e164[3:].isdigit()):
@@ -47,7 +54,7 @@ def split_indian_number(e164):
     return '+91', e164[3:]
 
 
-def message_body(cfg, to_e164, image_url, params, callback_data):
+def message_body(cfg, to_e164, params, callback_data):
     country_code, phone_number = split_indian_number(to_e164)
     return {
         'countryCode': country_code,
@@ -57,7 +64,6 @@ def message_body(cfg, to_e164, image_url, params, callback_data):
         'template': {
             'name': cfg.template_name,
             'languageCode': cfg.template_lang,
-            'headerValues': [image_url],
             # WhatsApp refuses newlines, tabs and long runs of spaces in template variables
             'bodyValues': [' '.join(str(p).split()) for p in params],
         },
@@ -81,12 +87,12 @@ def _reply(resp):
     return data if isinstance(data, dict) else {}
 
 
-def send_template(cfg, to_e164, image_url, params, callback_data):
+def send_template(cfg, to_e164, params, callback_data):
     """Interakt's message id. Raises InteraktRejected or InteraktOutcomeUnknown (messages already redacted)."""
-    hide = (image_url,)
+    hide = ()
     if not cfg.interakt_api_key:
         raise InteraktRejected('INTERAKT_API_KEY is not set.')
-    body = message_body(cfg, to_e164, image_url, params, callback_data)
+    body = message_body(cfg, to_e164, params, callback_data)
     try:
         resp = requests.post(cfg.interakt_api_url, json=body, timeout=(CONNECT_TIMEOUT, READ_TIMEOUT),
                              headers={'Authorization': f'Basic {cfg.interakt_api_key}',

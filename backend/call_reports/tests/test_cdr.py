@@ -11,7 +11,9 @@ from telephony.models import SmartfloCall as SC
 
 from .base import DAY, ReportTestCase, ist
 
-NOW = ist(DAY, 21)
+NOW = ist(DAY, 17, 35)
+START = ist(DAY - datetime.timedelta(days=1), 17, 30)
+END = ist(DAY, 17, 30)
 
 
 class _Lock:
@@ -30,38 +32,45 @@ class _Lock:
 
 
 @override_settings(SMARTFLO_ENABLED=True)
-class SyncTodayTests(ReportTestCase):
-    def test_runs_existing_sync_for_today_under_the_shared_lock(self):
+class SyncWindowTests(ReportTestCase):
+    def test_runs_existing_sync_for_the_whole_window_under_the_shared_lock(self):
         lock = _Lock(True)
         with mock.patch.object(cdr_today, 'shared_sync_lock', lock), \
                 mock.patch('telephony.services.cdr.sync_window', return_value={'records': 3}) as sync:
-            result = cdr_today.sync_today(self.cfg(), DAY, NOW)
+            result = cdr_today.sync_window(self.cfg(), DAY, START, END, NOW)
         self.assertEqual(result['status'], 'ok')
-        sync.assert_called_once_with(ist(DAY, 0), NOW)
+        sync.assert_called_once_with(START, END)          # previous day 17:30 up to 17:30
+        self.assertEqual((result['from'], result['to']), (START.isoformat(), END.isoformat()))
         self.assertEqual(lock.args, ('/tmp/minicrm-smartflo-sync.lock', 90))
+
+    def test_window_not_ended_is_synced_up_to_now(self):
+        with mock.patch.object(cdr_today, 'shared_sync_lock', _Lock(True)), \
+                mock.patch('telephony.services.cdr.sync_window', return_value={}) as sync:
+            cdr_today.sync_window(self.cfg(), DAY, START, END, ist(DAY, 12))
+        sync.assert_called_once_with(START, ist(DAY, 12))
 
     def test_busy_lock(self):
         with mock.patch.object(cdr_today, 'shared_sync_lock', _Lock(False)), \
                 mock.patch('telephony.services.cdr.sync_window') as sync:
-            self.assertEqual(cdr_today.sync_today(self.cfg(), DAY, NOW)['status'], 'busy')
+            self.assertEqual(cdr_today.sync_window(self.cfg(), DAY, START, END, NOW)['status'], 'busy')
         sync.assert_not_called()
 
     def test_failure_is_returned_not_raised(self):
         with mock.patch.object(cdr_today, 'shared_sync_lock', _Lock(True)), \
                 mock.patch('telephony.services.cdr.sync_window', side_effect=SmartfloError('http', 'HTTP 503')):
-            result = cdr_today.sync_today(self.cfg(), DAY, NOW)
+            result = cdr_today.sync_window(self.cfg(), DAY, START, END, NOW)
         self.assertEqual((result['status'], result['error']), ('failed', 'HTTP 503'))
 
     @override_settings(SMARTFLO_ENABLED=False)
     def test_skipped_when_smartflo_off(self):
-        self.assertEqual(cdr_today.sync_today(self.cfg(), DAY, NOW)['status'], 'skipped')
+        self.assertEqual(cdr_today.sync_window(self.cfg(), DAY, START, END, NOW)['status'], 'skipped')
 
     def test_lock_permission_error_skips_sync_and_reports_it(self):
         def denied(path, wait):
             raise cdr_today.LockFileError(f'cannot open the shared lock file {path} (Permission denied)')
         with mock.patch.object(cdr_today, 'shared_sync_lock', denied), \
                 mock.patch('telephony.services.cdr.sync_window') as sync:
-            result = cdr_today.sync_today(self.cfg(), DAY, NOW)
+            result = cdr_today.sync_window(self.cfg(), DAY, START, END, NOW)
         sync.assert_not_called()                      # never runs the sync without the shared lock
         self.assertEqual((result['status'], result['reason']), ('failed', 'lock_permission'))
         self.assertIn('Permission denied', result['error'])

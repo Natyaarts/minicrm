@@ -15,8 +15,6 @@ User = get_user_model()
 _seq = itertools.count(1)
 
 TOKEN = 'SU5URVJBS1QtU0VDUkVULUtFWS0xMjM='   # the Interakt API key (already base64, as Interakt shows it)
-AWS_SECRET = 'aws-secret-key-do-not-show'
-SIGNATURE = 'deadbeefc0ffee0123456789signature'
 CEO = '+919800000001'
 ME = '+919800000002'
 
@@ -26,23 +24,17 @@ REPORT_SETTINGS = dict(
     CALL_REPORT_ENABLED=True,
     CALL_REPORT_RECIPIENTS=CEO,
     CALL_REPORT_TEST_RECIPIENTS=ME,
-    CALL_REPORT_SEND_TIME='21:00',
-    CALL_REPORT_CUTOFF_TIME='23:30',
+    CALL_REPORT_WINDOW_END='17:30',
+    CALL_REPORT_SEND_TIME='17:35',
+    CALL_REPORT_CUTOFF_TIME='21:00',
     CALL_REPORT_SKIP_WEEKDAYS='',
     CALL_REPORT_MAX_ATTEMPTS='3',
     CALL_REPORT_ALERT_USERNAMES='boss',
     CALL_REPORT_STUCK_MINUTES='15',
-    CALL_REPORT_FONT_PATH='',
-    CALL_REPORT_TEMPLATE_NAME='daily_sales_call_report',
+    CALL_REPORT_TEMPLATE_NAME='daily_bde_call_report',
     CALL_REPORT_TEMPLATE_LANG='en',
     INTERAKT_API_KEY=TOKEN,
     INTERAKT_API_URL='https://api.interakt.ai/v1/public/message/',
-    CALL_REPORT_S3_BUCKET='crm-private-reports',
-    CALL_REPORT_S3_REGION='ap-south-1',
-    CALL_REPORT_S3_PREFIX='daily-call-reports/',
-    CALL_REPORT_IMAGE_URL_HOURS='24',
-    CALL_REPORT_AWS_ACCESS_KEY_ID='AKIAFAKEKEYID',
-    CALL_REPORT_AWS_SECRET_ACCESS_KEY=AWS_SECRET,
 )
 
 DAY = datetime.date(2026, 12, 21)  # a Monday
@@ -100,26 +92,6 @@ class ReportTestCase(TestCase):
         for key, value in overrides.items():
             setattr(cfg, key, value)
         return cfg
-
-
-class FakeS3:
-    """Stands in for the boto3 S3 client (call_reports.services.image_store._client)."""
-
-    def __init__(self, fail=None):
-        self.fail = fail
-        self.puts = []
-        self.presigned = []
-
-    def put_object(self, **kwargs):
-        if self.fail:
-            raise self.fail
-        self.puts.append(kwargs)
-
-    def generate_presigned_url(self, operation, Params, ExpiresIn):
-        self.presigned.append((operation, Params, ExpiresIn))
-        return (f"https://{Params['Bucket']}.s3.ap-south-1.amazonaws.com/{Params['Key']}"
-                f"?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAFAKEKEYID%2F20261221%2Fap-south-1%2Fs3"
-                f"&X-Amz-Expires={ExpiresIn}&X-Amz-Signature={SIGNATURE}")
 
 
 class InteraktMock:

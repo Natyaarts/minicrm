@@ -109,34 +109,38 @@ class Config:
     enabled: bool = False
     recipients: list = field(default_factory=list)
     test_recipients: list = field(default_factory=list)
-    send_time: datetime.time = datetime.time(21, 0)
-    cutoff_time: datetime.time = datetime.time(23, 30)
+    window_end: datetime.time = datetime.time(17, 30)   # each report covers previous day window_end -> this one
+    send_time: datetime.time = datetime.time(17, 35)
+    cutoff_time: datetime.time = datetime.time(21, 0)
     skip_weekdays: set = field(default_factory=set)
     max_attempts: int = 3
     stuck_minutes: int = 15
     sync_lock_path: str = '/tmp/minicrm-smartflo-sync.lock'
     sync_lock_wait_seconds: int = 90
-    font_path: str = ''
-    template_name: str = 'daily_sales_call_report'
+    template_name: str = 'daily_bde_call_report'
     template_lang: str = 'en'
     interakt_api_key: str = field(default='', repr=False)  # never printed
     interakt_api_url: str = 'https://api.interakt.ai/v1/public/message/'
-    s3_bucket: str = ''
-    s3_region: str = 'ap-south-1'
-    s3_prefix: str = 'daily-call-reports/'
-    image_url_hours: int = 24
-    aws_access_key_id: str = field(default='', repr=False)
-    aws_secret_access_key: str = field(default='', repr=False)
 
     @property
     def whatsapp_configured(self):
-        """Interakt key, template and the S3 bucket for the image are all set."""
-        return bool(self.interakt_api_key and self.template_name and self.s3_bucket)
+        """Interakt key and template name are set."""
+        return bool(self.interakt_api_key and self.template_name)
 
     @property
     def secrets(self):
         """Values that must never appear in logs, errors or alerts."""
-        return [v for v in (self.interakt_api_key, self.aws_secret_access_key, self.aws_access_key_id) if v]
+        return [v for v in (self.interakt_api_key,) if v]
+
+    def window(self, report_date):
+        """[start, end) of the calls in the report for an IST date: previous day window_end up to, not including,
+        report_date window_end. Fixed: it does not depend on when the report is built or sent."""
+        end = datetime.datetime.combine(report_date, self.window_end, tzinfo=IST)
+        return end - datetime.timedelta(days=1), end
+
+    def latest_report_date(self, now_ist):
+        """The report date of the last window that has ended at now_ist."""
+        return now_ist.date() if now_ist.time() >= self.window_end else now_ist.date() - datetime.timedelta(days=1)
 
     def cutoff_at(self, day):
         """The cutoff of an IST date as an aware datetime."""
@@ -160,34 +164,24 @@ def load():
         enabled=parse_bool(_s('CALL_REPORT_ENABLED'), 'CALL_REPORT_ENABLED'),
         recipients=parse_indian_numbers(_s('CALL_REPORT_RECIPIENTS'), 'CALL_REPORT_RECIPIENTS'),
         test_recipients=parse_indian_numbers(_s('CALL_REPORT_TEST_RECIPIENTS'), 'CALL_REPORT_TEST_RECIPIENTS'),
-        send_time=parse_time(_s('CALL_REPORT_SEND_TIME', '21:00'), 'CALL_REPORT_SEND_TIME'),
-        cutoff_time=parse_time(_s('CALL_REPORT_CUTOFF_TIME', '23:30'), 'CALL_REPORT_CUTOFF_TIME'),
+        window_end=parse_time(_s('CALL_REPORT_WINDOW_END', '17:30'), 'CALL_REPORT_WINDOW_END'),
+        send_time=parse_time(_s('CALL_REPORT_SEND_TIME', '17:35'), 'CALL_REPORT_SEND_TIME'),
+        cutoff_time=parse_time(_s('CALL_REPORT_CUTOFF_TIME', '21:00'), 'CALL_REPORT_CUTOFF_TIME'),
         skip_weekdays=parse_weekdays(_s('CALL_REPORT_SKIP_WEEKDAYS')),
         max_attempts=_int('CALL_REPORT_MAX_ATTEMPTS', 3, 1),
         stuck_minutes=_int('CALL_REPORT_STUCK_MINUTES', 15, 1),
         sync_lock_path=str(_s('CALL_REPORT_SYNC_LOCK_PATH', '/tmp/minicrm-smartflo-sync.lock')).strip(),
         sync_lock_wait_seconds=_int('CALL_REPORT_SYNC_LOCK_WAIT_SECONDS', 90, 0),
-        font_path=str(_s('CALL_REPORT_FONT_PATH')).strip(),
-        template_name=str(_s('CALL_REPORT_TEMPLATE_NAME', 'daily_sales_call_report')).strip(),
+        template_name=str(_s('CALL_REPORT_TEMPLATE_NAME', 'daily_bde_call_report')).strip(),
         template_lang=str(_s('CALL_REPORT_TEMPLATE_LANG', 'en')).strip() or 'en',
         interakt_api_key=str(_s('INTERAKT_API_KEY')).strip(),
         interakt_api_url=str(_s('INTERAKT_API_URL', 'https://api.interakt.ai/v1/public/message/')).strip(),
-        s3_bucket=str(_s('CALL_REPORT_S3_BUCKET')).strip(),
-        s3_region=str(_s('CALL_REPORT_S3_REGION', 'ap-south-1')).strip() or 'ap-south-1',
-        s3_prefix=str(_s('CALL_REPORT_S3_PREFIX', 'daily-call-reports/')).strip().lstrip('/'),
-        image_url_hours=_int('CALL_REPORT_IMAGE_URL_HOURS', 24, 1),
-        aws_access_key_id=str(_s('CALL_REPORT_AWS_ACCESS_KEY_ID')).strip(),
-        aws_secret_access_key=str(_s('CALL_REPORT_AWS_SECRET_ACCESS_KEY')).strip(),
     )
-    if cfg.s3_prefix and not cfg.s3_prefix.endswith('/'):
-        cfg.s3_prefix += '/'
-    if cfg.image_url_hours > 168:
-        raise ConfigError('CALL_REPORT_IMAGE_URL_HOURS must be at most 168 (S3 pre-signed links last 7 days at most).')
     if not cfg.interakt_api_url.startswith('https://'):
         raise ConfigError('INTERAKT_API_URL must start with https://.')
-    if bool(cfg.aws_access_key_id) != bool(cfg.aws_secret_access_key):
-        # One without the other would silently fall back to the main AWS_* keys
-        raise ConfigError('Set both CALL_REPORT_AWS_ACCESS_KEY_ID and CALL_REPORT_AWS_SECRET_ACCESS_KEY, or neither.')
+    if cfg.send_time < cfg.window_end:
+        raise ConfigError('CALL_REPORT_SEND_TIME must not be before CALL_REPORT_WINDOW_END (the window must have '
+                          'ended before the report is sent).')
     if cfg.cutoff_time <= cfg.send_time:
         raise ConfigError('CALL_REPORT_CUTOFF_TIME must be later than CALL_REPORT_SEND_TIME (same IST day).')
     return cfg

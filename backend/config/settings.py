@@ -413,14 +413,17 @@ SMARTFLO_ADMIN_CALLER_ID_MODE = os.environ.get('SMARTFLO_ADMIN_CALLER_ID_MODE', 
 # Public origin used in the recording links stored on call rows (players need an absolute URL)
 SMARTFLO_PUBLIC_BASE_URL = os.environ.get('SMARTFLO_PUBLIC_BASE_URL', 'https://natyaarts.org')
 
-# Daily sales call report to the CEO on WhatsApp (call_reports send_daily_call_report, run every 5 minutes by
-# deploy/systemd/minicrm-daily-call-report.timer). OFF by default. Values are parsed and checked in
+# Daily BDE call report to the CEO on WhatsApp, text only (call_reports send_daily_call_report, run every 5 minutes
+# by deploy/systemd/minicrm-daily-call-report.timer). OFF by default. Values are parsed and checked in
 # call_reports/conf.py when the command runs, so a typo here never stops the site from starting.
 CALL_REPORT_ENABLED = os.environ.get('CALL_REPORT_ENABLED', '')   # true / false / 1 / 0 / empty (= off)
 CALL_REPORT_RECIPIENTS = os.environ.get('CALL_REPORT_RECIPIENTS', '')            # E.164, comma separated
 CALL_REPORT_TEST_RECIPIENTS = os.environ.get('CALL_REPORT_TEST_RECIPIENTS', '')  # used by --test
-CALL_REPORT_SEND_TIME = os.environ.get('CALL_REPORT_SEND_TIME', '21:00')          # IST, HH:MM
-CALL_REPORT_CUTOFF_TIME = os.environ.get('CALL_REPORT_CUTOFF_TIME', '23:30')      # IST, no sending from then on
+# Each report covers calls started from the previous day at WINDOW_END up to, not including, the report day at
+# WINDOW_END (IST), whenever it is sent.
+CALL_REPORT_WINDOW_END = os.environ.get('CALL_REPORT_WINDOW_END', '17:30')        # IST, HH:MM
+CALL_REPORT_SEND_TIME = os.environ.get('CALL_REPORT_SEND_TIME', '17:35')          # IST, HH:MM
+CALL_REPORT_CUTOFF_TIME = os.environ.get('CALL_REPORT_CUTOFF_TIME', '21:00')      # IST, no sending from then on
 CALL_REPORT_SKIP_WEEKDAYS = os.environ.get('CALL_REPORT_SKIP_WEEKDAYS', '')      # e.g. "Sun" or "Sat,Sun"
 CALL_REPORT_MAX_ATTEMPTS = os.environ.get('CALL_REPORT_MAX_ATTEMPTS', '3')
 # CRM usernames (comma separated) that get the report's technical alerts (bell + push). Empty = nobody (logged);
@@ -430,21 +433,11 @@ CALL_REPORT_STUCK_MINUTES = os.environ.get('CALL_REPORT_STUCK_MINUTES', '15')
 # Same lock file as minicrm-smartflo-sync.service (flock -n), so the two CDR syncs never overlap
 CALL_REPORT_SYNC_LOCK_PATH = os.environ.get('CALL_REPORT_SYNC_LOCK_PATH', '/tmp/minicrm-smartflo-sync.lock')
 CALL_REPORT_SYNC_LOCK_WAIT_SECONDS = os.environ.get('CALL_REPORT_SYNC_LOCK_WAIT_SECONDS', '90')
-CALL_REPORT_FONT_PATH = os.environ.get('CALL_REPORT_FONT_PATH', '')
-CALL_REPORT_TEMPLATE_NAME = os.environ.get('CALL_REPORT_TEMPLATE_NAME', 'daily_sales_call_report')  # Interakt code name
+CALL_REPORT_TEMPLATE_NAME = os.environ.get('CALL_REPORT_TEMPLATE_NAME', 'daily_bde_call_report')  # Interakt code name
 CALL_REPORT_TEMPLATE_LANG = os.environ.get('CALL_REPORT_TEMPLATE_LANG', 'en')
 # Interakt (WhatsApp). The key is used exactly as shown in Interakt > Developer Settings; never printed or logged.
 INTERAKT_API_KEY = os.environ.get('INTERAKT_API_KEY', '')
 INTERAKT_API_URL = os.environ.get('INTERAKT_API_URL', 'https://api.interakt.ai/v1/public/message/')
-# The report PNG goes to a PRIVATE S3 bucket under a random name; Interakt gets a pre-signed GET link.
-# Credentials: CALL_REPORT_AWS_ACCESS_KEY_ID / _SECRET_ACCESS_KEY if set (recommended: a key limited to this bucket
-# prefix), else boto3's default chain (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY in the environment, instance role).
-CALL_REPORT_S3_BUCKET = os.environ.get('CALL_REPORT_S3_BUCKET', '')
-CALL_REPORT_S3_REGION = os.environ.get('CALL_REPORT_S3_REGION', os.environ.get('AWS_S3_REGION_NAME', 'ap-south-1'))
-CALL_REPORT_S3_PREFIX = os.environ.get('CALL_REPORT_S3_PREFIX', 'daily-call-reports/')
-CALL_REPORT_IMAGE_URL_HOURS = os.environ.get('CALL_REPORT_IMAGE_URL_HOURS', '24')
-CALL_REPORT_AWS_ACCESS_KEY_ID = os.environ.get('CALL_REPORT_AWS_ACCESS_KEY_ID', '')
-CALL_REPORT_AWS_SECRET_ACCESS_KEY = os.environ.get('CALL_REPORT_AWS_SECRET_ACCESS_KEY', '')
 
 # Generic telephony webhook /api/crm/telephony/webhook/: callers must send this in X-CRM-Telephony-Secret.
 # Empty = every request is rejected.

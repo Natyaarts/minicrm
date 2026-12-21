@@ -1,9 +1,9 @@
-"""The management command: --dry-run without Interakt / AWS keys, --test writes, option checks, config errors."""
+"""The management command: --dry-run without an Interakt key (exact message), --test writes, option checks,
+config errors."""
 import io
 import os
 import subprocess
 import sys
-import tempfile
 from unittest import mock
 
 from django.core.management import CommandError, call_command
@@ -12,16 +12,16 @@ from django.test import override_settings
 
 from call_reports import conf
 from call_reports.models import DailyCallReportSend
+from call_reports.services import runner
 from crm.models import LeadInteraction
 from notifications.models import Notification
 from telephony.models import SmartfloCall as SC
 
-from .base import AWS_SECRET, CEO, DAY, ME, SIGNATURE, TOKEN, FakeS3, InteraktMock, ReportTestCase, ist
+from .base import CEO, DAY, ME, TOKEN, InteraktMock, ReportTestCase, ist
 
 POST = 'call_reports.services.interakt.requests.post'
-S3 = 'call_reports.services.image_store._client'
-NO_KEYS = dict(INTERAKT_API_KEY='', CALL_REPORT_S3_BUCKET='', CALL_REPORT_AWS_ACCESS_KEY_ID='',
-               CALL_REPORT_AWS_SECRET_ACCESS_KEY='', CALL_REPORT_ENABLED=False)
+SYNC = 'call_reports.services.cdr_today.sync_window'
+NO_KEYS = dict(INTERAKT_API_KEY='', CALL_REPORT_ENABLED=False)
 
 
 class CommandTests(ReportTestCase):
@@ -34,35 +34,48 @@ class CommandTests(ReportTestCase):
         return (DailyCallReportSend.objects.count(), LeadInteraction.objects.count(), SC.objects.count())
 
     @override_settings(**NO_KEYS)
-    def test_dry_run_without_any_keys_writes_only_the_local_png(self):
+    def test_dry_run_without_a_key_prints_the_exact_message_and_writes_nothing(self):
         self.make_call(self.bde, 'out', SC.COMPLETED, ist(DAY, 10), billsec=60)
         before = self.counts()
-        path = os.path.join(tempfile.mkdtemp(), 'r.png')
-        with mock.patch(POST) as post, mock.patch(S3) as s3, \
-                mock.patch('call_reports.services.cdr_today.sync_today') as sync:
-            out = self.call('--dry-run', '--date', str(DAY), '--out', path)
+        with mock.patch(POST) as post, mock.patch(SYNC) as sync:
+            out = self.call('--dry-run', '--date', str(DAY))
         post.assert_not_called()
-        s3.assert_not_called()
         sync.assert_not_called()
         self.assertEqual(self.counts(), before)            # no database writes at all
-        self.assertTrue(open(path, 'rb').read().startswith(b'\x89PNG'))
-        self.assertIn('Asha Bde', out)
-        self.assertIn('TOTAL', out)
-        self.assertIn("'21 Dec 2026'", out)
-        self.assertIn('Interakt + S3 configured: no', out)
+        start = out.index('----- exact message (')
+        message = out[out.index('\n', start) + 1:out.index('\n----- end of message -----')]
+        cfg = self.cfg()
+        expected = runner.build(cfg, DAY, ist(DAY, 18))['message']
+        self.assertEqual(message, expected)
+        self.assertTrue(message.startswith('Daily BDE call report - 21 Dec 2026\n'
+                                           'Calls from 5:30 PM, 20 Dec to 5:30 PM, 21 Dec IST\n\n'
+                                           'Team: 1 call, Connected 1, Not picked 0, Missed 0\n\n'
+                                           'Asha Bde: 1 call, Connected 1, Not picked 0, Missed 0\n-\n'))
+        self.assertIn(f'characters, limit 1024', out)
+        self.assertIn('{{16}} -', out)
+        self.assertIn('Interakt configured: no', out)
+        self.assertNotIn('png', out.lower())
+
+    def test_dry_run_default_is_the_last_ended_window(self):
+        with mock.patch('django.utils.timezone.now', return_value=ist(DAY, 17, 29)):
+            out = self.call('--dry-run')
+        self.assertIn('calls started 2026-12-19 17:30 IST up to, not including, 2026-12-20 17:30 IST', out)
+        with mock.patch('django.utils.timezone.now', return_value=ist(DAY, 17, 30)):
+            out = self.call('--dry-run')
+        self.assertIn('up to, not including, 2026-12-21 17:30 IST', out)
+        self.assertNotIn('NOTE', out)
 
     def test_dry_run_masks_numbers_and_hides_secrets(self):
-        out = self.call('--dry-run', '--date', str(DAY), '--out', os.path.join(tempfile.mkdtemp(), 'r.png'))
-        for secret in (TOKEN, AWS_SECRET, '9800000001'):
+        out = self.call('--dry-run', '--date', str(DAY))
+        for secret in (TOKEN, '9800000001'):
             self.assertNotIn(secret, out)
         self.assertIn('+91******0001', out)
 
-    def test_test_send_writes_only_a_test_row_and_one_private_image(self):
-        fake, s3 = InteraktMock(), FakeS3()
+    def test_test_send_writes_only_a_test_row(self):
+        fake = InteraktMock()
         before = self.counts()
         notes = Notification.objects.count()
-        with mock.patch(POST, side_effect=fake), mock.patch(S3, return_value=s3), \
-                mock.patch('call_reports.services.cdr_today.sync_today') as sync, \
+        with mock.patch(POST, side_effect=fake), mock.patch(SYNC) as sync, \
                 mock.patch('call_reports.services.cdr_compare.compare') as compare:
             out = self.call('--test', '--to', '+91 98000 00009')
         sync.assert_not_called()                            # --test never runs the CDR sync
@@ -70,12 +83,11 @@ class CommandTests(ReportTestCase):
         self.assertEqual(Notification.objects.count(), notes)   # nor admin alerts
         self.assertEqual(fake.sent_to, ['9800000009'])
         self.assertEqual(fake.calls[0]['json']['countryCode'], '+91')
-        self.assertEqual(len(s3.puts), 1)
+        self.assertNotIn('headerValues', fake.calls[0]['json']['template'])
         row = DailyCallReportSend.objects.get()
         self.assertEqual((row.is_test, row.status, row.recipient), (True, DailyCallReportSend.ACCEPTED, '+919800000009'))
         self.assertEqual(self.counts(), (before[0] + 1, before[1], before[2]))   # nothing else written
         self.assertIn('accepted by Interakt', out)
-        self.assertNotIn(SIGNATURE, out)
         self.assertNotIn(TOKEN, out)
 
     def test_option_checks(self):
@@ -107,13 +119,8 @@ class ConfTests(ReportTestCase):
         with self.assertRaises(conf.ConfigError):
             conf.load()
 
-    @override_settings(CALL_REPORT_IMAGE_URL_HOURS='200')
-    def test_signed_link_at_most_7_days(self):
-        with self.assertRaises(conf.ConfigError):
-            conf.load()
-
-    @override_settings(CALL_REPORT_AWS_ACCESS_KEY_ID='AKIAONLYHALF', CALL_REPORT_AWS_SECRET_ACCESS_KEY='')
-    def test_report_aws_keys_both_or_neither(self):
+    @override_settings(CALL_REPORT_WINDOW_END='17:40', CALL_REPORT_SEND_TIME='17:35')
+    def test_send_time_not_before_window_end(self):
         with self.assertRaises(conf.ConfigError):
             conf.load()
 
@@ -146,7 +153,7 @@ class ConfTests(ReportTestCase):
 
     def test_secrets_not_in_repr(self):
         text = repr(conf.load())
-        for secret in (TOKEN, AWS_SECRET):
+        for secret in (TOKEN,):
             self.assertNotIn(secret, text)
 
 
@@ -159,12 +166,11 @@ class ScheduledConfigErrorTests(ReportTestCase):
 
     @override_settings(CALL_REPORT_ENABLED='True  # the on/off switch')
     def test_scheduled_run_alerts_admins_then_fails(self):
-        with mock.patch(POST) as post, mock.patch(S3) as s3:
+        with mock.patch(POST) as post:
             for _ in range(3):                                   # every 5-minute run: one alert per 12 hours
                 with self.assertRaisesMessage(CommandError, 'CALL_REPORT_ENABLED must be'):
                     self.call()
         post.assert_not_called()
-        s3.assert_not_called()
         self.assertEqual(DailyCallReportSend.objects.count(), 0)
         alerts = self.alerts()
         self.assertEqual(len(alerts), 1)
@@ -176,7 +182,7 @@ class ScheduledConfigErrorTests(ReportTestCase):
         with self.assertRaises(CommandError):
             self.call()
         (title, message), = self.alerts()
-        for secret in ('9800000001', TOKEN, AWS_SECRET):
+        for secret in ('9800000001', TOKEN):
             self.assertNotIn(secret, message)
 
     @override_settings(CALL_REPORT_ENABLED='ture')
