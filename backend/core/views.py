@@ -3407,3 +3407,18 @@ class StudentTeacherHandoverViewSet(viewsets.ReadOnlyModelViewSet):
             qs = qs.filter(student_id=student_id)
         return qs
 
+
+
+class AppConfigView(APIView):
+    """Public app config for the mobile app: which launcher icon to show today.
+    Returns {"icon": <name>} from the AppIconSchedule covering today's date in India, else "Default"."""
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        from zoneinfo import ZoneInfo
+        from .models import AppIconSchedule
+
+        today = timezone.now().astimezone(ZoneInfo('Asia/Kolkata')).date()
+        schedule = AppIconSchedule.objects.filter(start__lte=today, end__gte=today).order_by('-start', '-id').first()
+        return Response({'icon': schedule.icon if schedule else 'Default'})

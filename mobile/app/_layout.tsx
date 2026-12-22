@@ -8,6 +8,7 @@ import { useEffect, useRef } from 'react';
 import 'react-native-reanimated';
 import { AppState, LogBox } from 'react-native';
 import { saveLastRoute, clearLastRoute, isRestorablePath } from '../src/utils/lastRoute';
+import { initAppIcon } from '../src/utils/appIcon';
 
 LogBox.ignoreLogs([
   'expo-notifications: Android Push notifications',
@@ -37,6 +38,7 @@ export const unstable_settings = {
 
 // Prevent the splash screen from auto-hiding before asset loading is complete.
 SplashScreen.preventAutoHideAsync();
+initAppIcon();
 
 export default function RootLayout() {
   const [loaded, error] = useFonts({

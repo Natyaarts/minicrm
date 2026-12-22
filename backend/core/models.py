@@ -594,3 +594,22 @@ class StudentFeedback(models.Model):
         if not self.mobile_call_id:
             self.mobile_call_id = None   # keep the unique constraint happy for blanks
         super().save(*args, **kwargs)
+
+
+class AppIconSchedule(models.Model):
+    """Festival launcher icon for the Android app, shown from start to end (inclusive, IST dates).
+    Each icon name must exist as an <activity-alias> .Icon<Name> in the app (and in AppIconModule.ICONS)."""
+    ICON_CHOICES = [
+        ('Default', 'Default'),
+        ('Christmas', 'Christmas'),
+    ]
+    icon = models.CharField(max_length=50, choices=ICON_CHOICES)
+    start = models.DateField()
+    end = models.DateField()
+    note = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ['-start']
+
+    def __str__(self):
+        return f"{self.icon} ({self.start} to {self.end})"

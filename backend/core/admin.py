@@ -70,3 +70,26 @@ class QuestionOptionAdmin(admin.ModelAdmin):
 class StudentSubmissionAdmin(admin.ModelAdmin):
     list_display = ('student', 'exam', 'score', 'is_submitted')
     list_filter = ('exam', 'is_submitted')
+
+
+from django import forms
+from .models import AppIconSchedule
+
+
+class AppIconScheduleForm(forms.ModelForm):
+    class Meta:
+        model = AppIconSchedule
+        fields = '__all__'
+
+    def clean(self):
+        cleaned = super().clean()
+        start, end = cleaned.get('start'), cleaned.get('end')
+        if start and end and start > end:
+            raise forms.ValidationError('Start date must be on or before the end date.')
+        return cleaned
+
+
+@admin.register(AppIconSchedule)
+class AppIconScheduleAdmin(admin.ModelAdmin):
+    form = AppIconScheduleForm
+    list_display = ('icon', 'start', 'end')

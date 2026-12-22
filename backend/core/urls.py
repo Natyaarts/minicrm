@@ -9,6 +9,7 @@ from .views import (
     StudentSubmissionViewSet, CalendarEventsView, StudentTeacherHandoverViewSet
 )
 from .bulk_views import BulkUploadView
+from .views import AppConfigView
 from .views_call_analytics import MentorCallAnalyticsView, MentorCallListView, MentorPendingStudentsView
 
 router = DefaultRouter()
@@ -40,4 +41,5 @@ urlpatterns = [
     path('mentor-call-analytics/calls/', MentorCallListView.as_view(), name='mentor-call-analytics-calls'),
     path('mentor-call-analytics/pending-students/', MentorPendingStudentsView.as_view(),
          name='mentor-call-analytics-pending'),
+    path('app-config/', AppConfigView.as_view(), name='app-config'),
 ]
