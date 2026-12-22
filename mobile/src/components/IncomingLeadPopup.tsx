@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
 import { router } from 'expo-router';
@@ -65,6 +66,8 @@ export default function IncomingLeadPopup({ phase, callId = null, phone = '', on
   // The one call this pop-up is about: callId, else the first result accepted. Results for any other call are ignored.
   const expectedIdRef = useRef<number | null>(null);
   const prevPhaseRef = useRef<Phase>(null);
+  // The Modal is edge-to-edge: keep the footer above the Android navigation bar
+  const insets = useSafeAreaInsets();
 
   const resetForm = () => {
     setNotes('');
@@ -217,8 +220,11 @@ export default function IncomingLeadPopup({ phase, callId = null, phone = '', on
 
   return (
     <Modal visible transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
-        <View style={styles.sheet}>
+      <KeyboardAvoidingView
+        style={styles.backdrop}
+        behavior="padding"
+      >
+        <View style={[styles.sheet, { paddingBottom: 18 + insets.bottom }]}>
           <View style={styles.header}>
             <View style={styles.badge}><Text style={styles.badgeText}>SMARTFLO</Text></View>
             <Text style={styles.status}>
@@ -230,7 +236,7 @@ export default function IncomingLeadPopup({ phase, callId = null, phone = '', on
             </TouchableOpacity>
           </View>
 
-          <ScrollView keyboardShouldPersistTaps="handled">
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 8 }}>
             {ended && !call ? (
               <View style={styles.leadBox}>
                 {gaveUp ? (
@@ -303,14 +309,14 @@ export default function IncomingLeadPopup({ phase, callId = null, phone = '', on
             )}
           </ScrollView>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.45)', justifyContent: 'flex-end' },
-  sheet: { backgroundColor: '#FFF', borderTopLeftRadius: 18, borderTopRightRadius: 18, padding: 18, maxHeight: '85%' },
+  sheet: { backgroundColor: '#FFF', borderTopLeftRadius: 18, borderTopRightRadius: 18, padding: 18, maxHeight: '90%' },
   header: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
   badge: { backgroundColor: '#EEF2FF', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
   badgeText: { color: '#4F46E5', fontWeight: '800', fontSize: 10, letterSpacing: 0.5 },
