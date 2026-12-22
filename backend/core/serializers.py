@@ -899,3 +899,32 @@ def recording_absolute_url(request, feedback):
     return url
 
     
+
+from .models import AppIconSchedule
+
+_NOT_LOADED = object()
+
+
+class AppIconScheduleSerializer(serializers.ModelSerializer):
+    """ERP page (SUPER_ADMIN). is_active_now marks only the row /api/app-config/ serves today
+    (AppIconSchedule.current_for_today). For lists the view passes that row's id in context as
+    'current_schedule_id' (one lookup, not one per row); otherwise it is looked up here."""
+    is_active_now = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AppIconSchedule
+        fields = ['id', 'icon', 'start', 'end', 'note', 'is_active_now']
+
+    def get_is_active_now(self, obj):
+        current_id = self.context.get('current_schedule_id', _NOT_LOADED)
+        if current_id is _NOT_LOADED:
+            current = AppIconSchedule.current_for_today()
+            current_id = current.id if current else None
+        return obj.id == current_id
+
+    def validate(self, attrs):
+        start = attrs.get('start', getattr(self.instance, 'start', None))
+        end = attrs.get('end', getattr(self.instance, 'end', None))
+        if start and end and start > end:
+            raise serializers.ValidationError({'end': 'End date must be on or after the start date.'})
+        return attrs

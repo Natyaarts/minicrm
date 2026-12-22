@@ -613,3 +613,17 @@ class AppIconSchedule(models.Model):
 
     def __str__(self):
         return f"{self.icon} ({self.start} to {self.end})"
+
+    @staticmethod
+    def today_ist():
+        from zoneinfo import ZoneInfo
+        from django.utils import timezone
+        return timezone.now().astimezone(ZoneInfo('Asia/Kolkata')).date()
+
+    @classmethod
+    def current_for_today(cls):
+        """The schedule the app should show today (Asia/Kolkata date), or None for the default icon.
+        If schedules overlap, the latest start wins (then the newest row). Single source of truth for
+        /api/app-config/ and the ERP's "Active now" badge."""
+        today = cls.today_ist()
+        return cls.objects.filter(start__lte=today, end__gte=today).order_by('-start', '-id').first()

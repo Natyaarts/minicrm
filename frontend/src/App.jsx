@@ -15,6 +15,7 @@ import AdminModule from './pages/AdminModule';
 import PublicApplicationForm from './pages/PublicApplicationForm';
 import UsersModule from './pages/UsersModule';
 import SmartfloAgentsModule from './pages/SmartfloAgentsModule';
+import AppIconModule from './pages/AppIconModule';
 import HRMSModule from './pages/HRMSModule';
 import AttendanceModule from './pages/AttendanceModule';
 import PayrollModule from './pages/PayrollModule';
@@ -79,6 +80,7 @@ function App() {
           <Route path="/crm/builder" element={<AccessRoute path="/crm/builder"><AdminModule /></AccessRoute>} />
           <Route path="/users" element={<AccessRoute path="/users"><UsersModule /></AccessRoute>} />
           <Route path="/admin/smartflo-agents" element={<AccessRoute path="/admin/smartflo-agents"><SmartfloAgentsModule /></AccessRoute>} />
+          <Route path="/admin/app-icon" element={<AccessRoute path="/admin/app-icon"><AppIconModule /></AccessRoute>} />
           <Route path="/analytics" element={<AnalyticsModule />} />
           <Route path="/calendar" element={<CalendarModule />} />
           <Route path="/finance" element={<AccessRoute path="/finance"><FinanceModule /></AccessRoute>} />

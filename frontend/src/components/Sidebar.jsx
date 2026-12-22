@@ -26,7 +26,8 @@ import {
     Star,
     PieChart,
     PhoneCall,
-    ListTodo
+    ListTodo,
+    Smartphone
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -89,6 +90,7 @@ const sidebarSections = [
             { icon: UserCircle, ...ADMIN_ROUTES['/users'] },
             { icon: Wallet, ...ADMIN_ROUTES['/finance'] },
             { icon: PhoneCall, ...ADMIN_ROUTES['/admin/smartflo-agents'] },
+            { icon: Smartphone, ...ADMIN_ROUTES['/admin/app-icon'] },
         ]
     }
 ];

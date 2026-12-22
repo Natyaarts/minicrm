@@ -10,6 +10,7 @@ from .views import (
 )
 from .bulk_views import BulkUploadView
 from .views import AppConfigView
+from .views_app_icon import AppIconScheduleViewSet
 from .views_call_analytics import MentorCallAnalyticsView, MentorCallListView, MentorPendingStudentsView
 
 router = DefaultRouter()
@@ -29,6 +30,7 @@ router.register(r'exam-results', ExamResultViewSet, basename='core-result')
 router.register(r'questions', QuestionViewSet, basename='core-question')
 router.register(r'student-submissions', StudentSubmissionViewSet, basename='core-submission')
 router.register(r'teacher-handovers', StudentTeacherHandoverViewSet, basename='core-teacher-handover')
+router.register(r'app-icon-schedules', AppIconScheduleViewSet, basename='core-app-icon-schedule')
 
 
 urlpatterns = [

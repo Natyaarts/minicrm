@@ -56,6 +56,7 @@ export const ADMIN_ROUTES = {
     '/users': { label: 'Staff Directory', path: '/users', module: 'STAFF_DIRECTORY' },
     '/finance': { label: 'Finance Manager', path: '/finance', module: 'ADMIN' },
     '/admin/smartflo-agents': { label: 'Smartflo Agents', path: '/admin/smartflo-agents', module: 'ADMIN', superAdminOnly: true },
+    '/admin/app-icon': { label: 'App Icon', path: '/admin/app-icon', module: 'ADMIN', superAdminOnly: true },
 };
 
 export const canAccessRoute = (user, path) => {

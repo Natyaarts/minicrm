@@ -3416,9 +3416,7 @@ class AppConfigView(APIView):
     authentication_classes = []
 
     def get(self, request):
-        from zoneinfo import ZoneInfo
         from .models import AppIconSchedule
 
-        today = timezone.now().astimezone(ZoneInfo('Asia/Kolkata')).date()
-        schedule = AppIconSchedule.objects.filter(start__lte=today, end__gte=today).order_by('-start', '-id').first()
+        schedule = AppIconSchedule.current_for_today()
         return Response({'icon': schedule.icon if schedule else 'Default'})
