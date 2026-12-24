@@ -57,6 +57,7 @@ export const ADMIN_ROUTES = {
     '/finance': { label: 'Finance Manager', path: '/finance', module: 'ADMIN' },
     '/admin/smartflo-agents': { label: 'Smartflo Agents', path: '/admin/smartflo-agents', module: 'ADMIN', superAdminOnly: true },
     '/admin/app-icon': { label: 'App Icon', path: '/admin/app-icon', module: 'ADMIN', superAdminOnly: true },
+    '/admin/enrollment': { label: 'Enrollment Settings', path: '/admin/enrollment', module: 'ADMIN' },
 };
 
 export const canAccessRoute = (user, path) => {

@@ -7,6 +7,7 @@ import { motion } from 'framer-motion';
 import { FileText, User, Calendar, BookOpen, Search, X, Key, Edit, Users, History, RefreshCw, UserMinus, Download, IndianRupee } from 'lucide-react';
 import MentorCallAnalytics, { canViewMentorCallAnalytics } from '../components/mentor';
 import { MentorWhatsAppLogModal, MwaIcon, toWaDigits, waLink, whatsAppEntryLabel, fmtWaDuration, NO_VALID_WA_NUMBER } from '../components/mentor/mwa';
+import { MentorEnrollmentTab, MentorEnrollmentTabButton, MentorEnrollmentPopup } from '../components/enrollment/MentorEnrollment';
 
 const MentorModule = () => {
     // Data State
@@ -1533,6 +1534,10 @@ const fetchCollectedFees = async () => {
                             Call Analytics
                         </button>
                     ) : null}
+                    <MentorEnrollmentTabButton
+                        onClick={() => { setViewTab('newly-enrolled'); setSelectedBatch(null); }}
+                        className={`flex-1 lg:flex-none whitespace-nowrap px-4 sm:px-5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all ${viewTab === 'newly-enrolled' ? 'bg-indigo-50 text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}
+                    />
                 </div>
 
                 {dashboardStats?.has_team && (
@@ -2769,6 +2774,8 @@ const fetchCollectedFees = async () => {
             )}
 
             {viewTab === 'call-analytics' && !selectedBatch && <MentorCallAnalytics />}
+            {viewTab === 'newly-enrolled' && !selectedBatch && <MentorEnrollmentTab />}
+            <MentorEnrollmentPopup onView={() => { setViewTab('newly-enrolled'); setSelectedBatch(null); }} />
 
             {viewTab === 'batches' && (
                 !selectedBatch ? (

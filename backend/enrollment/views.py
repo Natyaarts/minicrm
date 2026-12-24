@@ -10,6 +10,7 @@ POST /api/enrollment/workflows/start/          {student_id}            Admin / S
 GET|PATCH /api/enrollment/settings/            {go_live_at, academic_admin_leads: [user ids]}  Admin / Super Admin
 
 Visibility always comes from enrollment.access (request.user + database). URL parameters can only narrow it.
+view=handed_over lists HANDED_OVER and ONBOARDING_COMPLETED (narrow it with &stage=).
 Workflow off (no go-live time): the pending count is 0 for everyone; lists are empty for everyone but Admins.
 """
 from django.contrib.auth import get_user_model
@@ -78,7 +79,7 @@ class EnrollmentWorkflowViewSet(viewsets.ReadOnlyModelViewSet):
         if view == 'active':
             qs = qs.exclude(stage__in=W.FINAL_STAGES)
         elif view == 'handed_over':
-            qs = qs.filter(stage=W.STAGE_HANDED_OVER)
+            qs = qs.filter(stage__in=W.HANDED_OVER_STAGES)
         elif view == 'cancelled':
             qs = qs.filter(stage=W.STAGE_CANCELLED)
         stages = [v.strip().upper() for v in (params.get('stage') or '').split(',')]

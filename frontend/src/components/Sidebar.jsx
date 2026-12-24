@@ -27,13 +27,16 @@ import {
     PieChart,
     PhoneCall,
     ListTodo,
-    Smartphone
+    Smartphone,
+    UserPlus,
+    Settings2
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
 import { useAuth } from '../context/AuthContext';
 import { motion, AnimatePresence } from 'framer-motion';
 import { checkPermission as canSee, ADMIN_ROUTES } from '../auth/access';
+import { useEnrollmentMe, enrollmentMenuVisible } from './enrollment/useEnrollmentMe';
 
 const sidebarSections = [
     {
@@ -42,6 +45,8 @@ const sidebarSections = [
         items: [
             { icon: LayoutDashboard, label: 'Dashboard', path: '/', module: 'COMMON' },
             { icon: BookOpen, label: 'Academic Hierarchy', path: '/academic', module: 'ACADEMIC_HIERARCHY' },
+            // Shown only to the Academic Admin Lead(s) in Enrollment Settings and Admins, while the workflow is on
+            { icon: UserPlus, label: 'Newly Enrolled', path: '/enrollment', module: 'COMMON', enrollment: 'lead' },
             { icon: ClipboardEdit, label: 'Coordinator Module', path: '/academic-coordinator', module: 'COORDINATOR' },
             { icon: BookOpen, label: 'Teacher Module', path: '/teacher', module: 'TEACHER' },
             // Label must NOT be just 'Tasks': checkPermission grants EMPLOYEE any item labelled 'Tasks'
@@ -91,6 +96,7 @@ const sidebarSections = [
             { icon: Wallet, ...ADMIN_ROUTES['/finance'] },
             { icon: PhoneCall, ...ADMIN_ROUTES['/admin/smartflo-agents'] },
             { icon: Smartphone, ...ADMIN_ROUTES['/admin/app-icon'] },
+            { icon: Settings2, ...ADMIN_ROUTES['/admin/enrollment'], enrollment: 'admin' },
         ]
     }
 ];
@@ -113,7 +119,8 @@ function Sidebar({ isMobileMenuOpen, setIsMobileMenuOpen }) {
     const userRole = user?.role || 'User';
 
     // Shared with the route guard (src/auth/access.js)
-    const checkPermission = (item) => canSee(user, item);
+    const { me: enrollmentMe } = useEnrollmentMe();
+    const checkPermission = (item) => (!item.enrollment || enrollmentMenuVisible(item.enrollment, enrollmentMe)) && canSee(user, item);
 
     return (
         <>

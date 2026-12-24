@@ -33,6 +33,7 @@ class EnrollmentWorkflowSerializer(serializers.ModelSerializer):
     mentor_completed_by = serializers.SerializerMethodField()
     admin_contacted_by = serializers.SerializerMethodField()
     orientation_completed_by = serializers.SerializerMethodField()
+    onboarding_completed_by = serializers.SerializerMethodField()
     cancelled_by = serializers.SerializerMethodField()
     is_student_converted = serializers.SerializerMethodField()
     allowed_moves = serializers.SerializerMethodField()
@@ -44,7 +45,7 @@ class EnrollmentWorkflowSerializer(serializers.ModelSerializer):
             'mentor', 'current_primary_mentor',
             'mentor_contacted_at', 'mentor_contacted_by', 'mentor_completed_at', 'mentor_completed_by',
             'admin_contacted_at', 'admin_contacted_by', 'orientation_completed_at', 'orientation_completed_by',
-            'handed_over_at', 'cancelled_at', 'cancelled_by',
+            'handed_over_at', 'onboarding_completed_at', 'onboarding_completed_by', 'cancelled_at', 'cancelled_by',
             'is_student_converted', 'allowed_moves', 'version', 'updated_at',
         ]
         read_only_fields = fields
@@ -73,6 +74,9 @@ class EnrollmentWorkflowSerializer(serializers.ModelSerializer):
 
     def get_orientation_completed_by(self, obj):
         return _user(obj.orientation_completed_by)
+
+    def get_onboarding_completed_by(self, obj):
+        return _user(obj.onboarding_completed_by)
 
     def get_cancelled_by(self, obj):
         return _user(obj.cancelled_by)

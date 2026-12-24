@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import api from '../api/axios';
 import { encryptFields, encryptSensitive } from '../api/secureLogin';
 import { RefreshCw, Plus, Search, Calendar, Users, GraduationCap, ChevronRight, UserCheck, Link2 } from 'lucide-react';
+import { AcademicEnrollmentTab, AcademicEnrollmentTabButton } from '../components/enrollment/AcademicEnrollment';
 
 const AcademicModule = () => {
     const [batches, setBatches] = useState([]);
@@ -818,11 +819,17 @@ const AcademicModule = () => {
                     >
                         Wise LMS
                     </button>
+                    <AcademicEnrollmentTabButton
+                        onSelect={() => setActiveTab('enrollment')}
+                        className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-all ${activeTab === 'enrollment' ? 'bg-white text-indigo-600 shadow-sm border border-slate-200/40' : 'text-slate-500 hover:text-slate-700'}`}
+                    />
                 </div>
             </div>
 
             {
-                loading ? (
+                activeTab === 'enrollment' ? (
+                    <div className="min-h-[500px]"><AcademicEnrollmentTab /></div>
+                ) : loading ? (
                     <div className="text-center p-10 text-slate-500 font-medium animate-pulse" > Loading Academic Data...</div>
                 ) : (
                     <div className="min-h-[500px]">

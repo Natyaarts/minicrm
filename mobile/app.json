@@ -2,7 +2,7 @@
   "expo": {
     "name": "Natya 360",
     "slug": "mobile",
-    "version": "1.0.28",
+    "version": "1.0.29",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "natyaerp",
@@ -19,7 +19,7 @@
     },
     "android": {
       "package": "com.natyaarts.mobile",
-      "versionCode": 32,
+      "versionCode": 33,
       "googleServicesFile": "./google-services.json",
       "permissions": [
         "android.permission.RECORD_AUDIO",

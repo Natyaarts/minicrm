@@ -29,6 +29,8 @@ import PerformanceReviewModule from './pages/PerformanceReviewModule';
 import CalendarModule from './pages/CalendarModule';
 import Login from './pages/Login';
 import PrivacyPolicy from './pages/PrivacyPolicy';
+import EnrollmentModule from './pages/EnrollmentModule';
+import EnrollmentSettingsModule from './pages/EnrollmentSettingsModule';
 
 import FestiveWishesManagement from './components/FestiveWishesManagement';
 
@@ -75,12 +77,15 @@ function App() {
           <Route path="/academic-tasks" element={<AcademicTasksModule />} />
           <Route path="/academic-tasks/:taskId" element={<AcademicTasksModule />} />
           <Route path="/courses" element={<CoursesModule />} />
+          {/* Academic Admin Lead page: access from Enrollment Settings (me.is_admin_lead); the page shows a message otherwise */}
+          <Route path="/enrollment" element={<EnrollmentModule />} />
           {/* Admin routes: same rule as the Sidebar menu (src/auth/access.js) */}
           <Route path="/admin" element={<AccessRoute path="/admin"><AdminModule /></AccessRoute>} />
           <Route path="/crm/builder" element={<AccessRoute path="/crm/builder"><AdminModule /></AccessRoute>} />
           <Route path="/users" element={<AccessRoute path="/users"><UsersModule /></AccessRoute>} />
           <Route path="/admin/smartflo-agents" element={<AccessRoute path="/admin/smartflo-agents"><SmartfloAgentsModule /></AccessRoute>} />
           <Route path="/admin/app-icon" element={<AccessRoute path="/admin/app-icon"><AppIconModule /></AccessRoute>} />
+          <Route path="/admin/enrollment" element={<AccessRoute path="/admin/enrollment"><EnrollmentSettingsModule /></AccessRoute>} />
           <Route path="/analytics" element={<AnalyticsModule />} />
           <Route path="/calendar" element={<CalendarModule />} />
           <Route path="/finance" element={<AccessRoute path="/finance"><FinanceModule /></AccessRoute>} />

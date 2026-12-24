@@ -219,6 +219,7 @@ def early_workflow_ids(student_ids=None, batch_id=None):
 
 def _valid_from(stage):
     targets = set(access.MENTOR_MOVES.get(stage, set())) | set(access.ADMIN_LEAD_MOVES.get(stage, set()))
+    targets |= set(access.ACADEMICS_MOVES.get(stage, set()))
     if stage in access.CANCELLABLE_STAGES:
         targets.add(W.STAGE_CANCELLED)
     return targets
@@ -270,6 +271,8 @@ def advance(workflow_id, user, to_stage, note='', version=None):
             if wf.admin_contacted_at is None:
                 wf.admin_contacted_at, wf.admin_contacted_by = now, user
             wf.orientation_completed_at, wf.orientation_completed_by = now, user
+        elif to_stage == W.STAGE_ONBOARDING_COMPLETED:
+            wf.onboarding_completed_at, wf.onboarding_completed_by = now, user
         elif to_stage == W.STAGE_CANCELLED:
             wf.cancelled_at, wf.cancelled_by = now, user
         wf.stage = to_stage

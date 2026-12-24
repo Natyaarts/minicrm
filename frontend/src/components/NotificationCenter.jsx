@@ -3,12 +3,15 @@ import api from '../api/axios';
 import { Bell, X, Check, CheckCheck, Info, AlertTriangle, AlertCircle, Sparkles, CheckSquare, Calendar } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useEnrollmentMe, enrollmentNotificationTarget } from './enrollment/useEnrollmentMe';
 
 const NotificationCenter = () => {
     const [notifications, setNotifications] = useState([]);
     const [unreadCount, setUnreadCount] = useState(0);
     const [isOpen, setIsOpen] = useState(false);
     const navigate = useNavigate();
+    // Web-only link for the two enrollment notifications (null for every other one, or while `me` loads / fails)
+    const { me: enrollmentMe } = useEnrollmentMe();
 
     useEffect(() => {
         fetchNotifications();
@@ -124,7 +127,7 @@ const NotificationCenter = () => {
                                             onClick={() => {
                                                 if (!n.is_read) markAsRead(n.id);
                                                 if (n.target_url) {
-                                                    navigate(n.target_url);
+                                                    navigate(enrollmentNotificationTarget(n, enrollmentMe) || n.target_url);
                                                     setIsOpen(false);
                                                 }
                                             }}

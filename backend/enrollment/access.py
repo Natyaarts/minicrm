@@ -4,7 +4,8 @@ is_superuser, reports_to) plus EnrollmentSettings and the student's CURRENT batc
 
   Admin            SUPER_ADMIN, ADMIN, Django superuser: see all, do every move, cancel, start manually, settings.
   Admin Lead       users in EnrollmentSettings.academic_admin_leads: see all; steps 4-5 (from MENTOR_COMPLETED).
-  Academics team   ACADEMIC, ACADEMIC_COORDINATOR: see all (read-only unless also a mentor / lead).
+  Academics team   ACADEMIC, ACADEMIC_COORDINATOR: see all; the last step (HANDED_OVER -> ONBOARDING_COMPLETED),
+                   which Admins may also do. Admin Leads and mentors without one of these roles may not.
   Mentor side      the student's batch primary / secondary mentor, and anyone they report to (User.reports_to,
                    any depth): see those students; steps 2-3 (PENDING_MENTOR / MENTOR_CONTACTED).
   Everyone else    (STUDENT, inactive users, unrelated staff): nothing.
@@ -23,6 +24,9 @@ MENTOR_MOVES = {
 ADMIN_LEAD_MOVES = {
     W.STAGE_MENTOR_COMPLETED: {W.STAGE_ADMIN_CONTACTED, W.STAGE_ORIENTATION_COMPLETED},
     W.STAGE_ADMIN_CONTACTED: {W.STAGE_ORIENTATION_COMPLETED},
+}
+ACADEMICS_MOVES = {
+    W.STAGE_HANDED_OVER: {W.STAGE_ONBOARDING_COMPLETED},
 }
 CANCELLABLE_STAGES = {s for s, _ in W.STAGE_CHOICES} - set(W.FINAL_STAGES)
 
@@ -81,7 +85,7 @@ def visible_workflows(user, cache=None):
           .select_related('student', 'student__batch', 'student__batch__primary_mentor', 'mentor',
                           'student__course', 'student__batch__course', 'student__program_type',
                           'mentor_contacted_by', 'mentor_completed_by', 'admin_contacted_by',
-                          'orientation_completed_by', 'cancelled_by')
+                          'orientation_completed_by', 'onboarding_completed_by', 'cancelled_by')
           .prefetch_related('student__batch__secondary_mentors'))
     if not _active(user) or _role(user) == 'STUDENT':
         return qs.none()
@@ -119,6 +123,8 @@ def allowed_moves(user, workflow, cache=None):
         targets |= MENTOR_MOVES[stage]
     if stage in ADMIN_LEAD_MOVES and (admin or is_admin_lead(user, cache)):
         targets |= ADMIN_LEAD_MOVES[stage]
+    if stage in ACADEMICS_MOVES and (admin or is_academics_team(user)):
+        targets |= ACADEMICS_MOVES[stage]
     if admin and stage in CANCELLABLE_STAGES:
         targets.add(W.STAGE_CANCELLED)
     return targets

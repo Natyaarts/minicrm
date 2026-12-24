@@ -1,6 +1,6 @@
 """
 Student enrollment workflow: newly enrolled (Converted) student -> mentor follow-up -> Academic Admin Lead
-follow-up / orientation -> handed over to the Academics team.
+follow-up / orientation -> handed over to the Academics team -> onboarding completed (Academics team).
 
 Deliberately separate from Student.lead_status (sales pipeline), StudentFeedback (mentor calls and call analytics)
 and academics.AcademicTask: nothing outside this app reads or writes these tables.
@@ -61,6 +61,7 @@ class EnrollmentWorkflow(models.Model):
     STAGE_ADMIN_CONTACTED = 'ADMIN_CONTACTED'
     STAGE_ORIENTATION_COMPLETED = 'ORIENTATION_COMPLETED'
     STAGE_HANDED_OVER = 'HANDED_OVER'
+    STAGE_ONBOARDING_COMPLETED = 'ONBOARDING_COMPLETED'
     STAGE_CANCELLED = 'CANCELLED'
     STAGE_CHOICES = (
         (STAGE_AWAITING_MENTOR, 'Awaiting mentor (no batch / mentor yet)'),
@@ -70,11 +71,16 @@ class EnrollmentWorkflow(models.Model):
         (STAGE_ADMIN_CONTACTED, 'Academic Admin contacted'),
         (STAGE_ORIENTATION_COMPLETED, 'Orientation completed'),
         (STAGE_HANDED_OVER, 'Handed over to Academics'),
+        (STAGE_ONBOARDING_COMPLETED, 'Onboarding completed'),
         (STAGE_CANCELLED, 'Cancelled'),
     )
     # Stages whose mentor follows the student's batch (mentor change => re-notify)
     EARLY_STAGES = (STAGE_AWAITING_MENTOR, STAGE_PENDING_MENTOR)
-    FINAL_STAGES = (STAGE_HANDED_OVER, STAGE_CANCELLED)
+    # Out of the "in progress" lists and never cancellable. HANDED_OVER still has one step left
+    # (ONBOARDING_COMPLETED, by the Academics team); it is listed here so those rules stay as they were.
+    FINAL_STAGES = (STAGE_HANDED_OVER, STAGE_ONBOARDING_COMPLETED, STAGE_CANCELLED)
+    # "Handed over" lists: students with the Academics team, onboarding still open or completed
+    HANDED_OVER_STAGES = (STAGE_HANDED_OVER, STAGE_ONBOARDING_COMPLETED)
 
     SOURCE_CONVERSION = 'CONVERSION'
     SOURCE_STAFF_CREATE = 'STAFF_CREATE'
@@ -108,6 +114,9 @@ class EnrollmentWorkflow(models.Model):
     orientation_completed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
                                                  blank=True, related_name='+')
     handed_over_at = models.DateTimeField(null=True, blank=True)
+    onboarding_completed_at = models.DateTimeField(null=True, blank=True)
+    onboarding_completed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True,
+                                                blank=True, related_name='+')
     cancelled_at = models.DateTimeField(null=True, blank=True)
     cancelled_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
                                      related_name='+')
