@@ -75,6 +75,7 @@ INSTALLED_APPS = [
     'telephony',
     'academics',
     'call_reports',
+    'enrollment',
 ]
 
 MIDDLEWARE = [

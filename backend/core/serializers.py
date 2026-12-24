@@ -254,6 +254,19 @@ class StudentTeacherHandoverSerializer(serializers.ModelSerializer):
             return f"{obj.changed_by.first_name} {obj.changed_by.last_name}".strip() or obj.changed_by.username
         return "System"
 
+# Fields a request WITHOUT login may write on StudentSerializer: what the public admission form
+# (frontend/src/pages/PublicApplicationForm.jsx) sends, plus the three applicant document uploads.
+# transaction_details is NOT allowed: without login it would let anyone record a fake paid Transaction.
+# (The form's multipart JSON string never created one anyway, so the form behaves the same.)
+PUBLIC_FORM_WRITABLE_FIELDS = frozenset({
+    'first_name', 'last_name', 'email', 'mobile', 'father_husband_name', 'mother_name', 'dob', 'gender',
+    'marital_status', 'perm_address', 'perm_district', 'perm_state',
+    'program_type', 'sub_program', 'course',
+    'dynamic_values',
+    'passport_photo', 'aadhar_card', 'marklist',
+})
+
+
 class StudentSerializer(serializers.ModelSerializer):
     # Field to accept dynamic values as a JSON string or dict
     dynamic_values = serializers.JSONField(required=False, write_only=True)
@@ -362,6 +375,13 @@ class StudentSerializer(serializers.ModelSerializer):
             from crm.utils import check_is_sales_manager
             if not check_is_sales_manager(user):
                 fields['assigned_to'].read_only = True
+        # Public admission form (request without login): only the fields that form sends are writable. Every
+        # other field (lead_status, batch, academic_status, is_active, assignment, fee and internal fields) is
+        # read-only here, so a value sent is ignored and create() saves the lead as New Lead.
+        if request is not None and not (user is not None and user.is_authenticated):
+            for name, field in fields.items():
+                if name not in PUBLIC_FORM_WRITABLE_FIELDS:
+                    field.read_only = True
         return fields
 
     def get_total_paid(self, obj):

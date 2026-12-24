@@ -255,6 +255,7 @@ class BatchViewSet(viewsets.ModelViewSet):
             
         students = Student.objects.filter(id__in=student_ids)
         students.update(batch=batch)
+        from enrollment.hooks import students_batch_updated; students_batch_updated(students)  # .update() skips signals
         
         from notifications.models import Notification
         if batch.primary_mentor:

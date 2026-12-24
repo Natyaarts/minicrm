@@ -32,6 +32,7 @@ urlpatterns = [
     path('api/crm/', include('crm.urls')),
     path('api/telephony/', include('telephony.urls')),
     path('api/academics/', include('academics.urls')),
+    path('api/enrollment/', include('enrollment.urls')),
     path('api/', include('core.urls')),
 ]
 
