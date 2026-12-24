@@ -8,17 +8,20 @@ GET  /api/enrollment/workflows/me/             what the web app may show this us
 GET  /api/enrollment/workflows/candidates/     ?search= (2+ chars)   Converted students with no workflow; Admin only
 POST /api/enrollment/workflows/start/          {student_id}            Admin / Super Admin
 GET|PATCH /api/enrollment/settings/            {go_live_at, academic_admin_leads: [user ids]}  Admin / Super Admin
+GET  /api/enrollment/staff/                    ?search= (2+ chars)   active non-student staff, for the lead picker; Admin
 
 Visibility always comes from enrollment.access (request.user + database). URL parameters can only narrow it.
 view=handed_over lists HANDED_OVER and ONBOARDING_COMPLETED (narrow it with &stage=).
 Workflow off (no go-live time): the pending count is 0 for everyone; lists are empty for everyone but Admins.
 """
 from django.contrib.auth import get_user_model
-from django.db.models import Q
+from django.db.models import CharField, Q, Value
+from django.db.models.functions import Concat
 from django.utils.dateparse import parse_datetime
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.settings import api_settings
 from rest_framework.views import APIView
 
 from . import access, notify
@@ -201,8 +204,8 @@ class EnrollmentSettingsView(APIView):
             'go_live_at': obj.go_live_at,
             'is_on': obj.go_live_at is not None,
             'academic_admin_leads': [
-                {'id': u.pk, 'name': (f"{u.first_name} {u.last_name}".strip() or u.username), 'role': u.role,
-                 'is_active': u.is_active} for u in leads],
+                {'id': u.pk, 'name': (f"{u.first_name} {u.last_name}".strip() or u.username), 'username': u.username,
+                 'role': u.role, 'is_active': u.is_active} for u in leads],
             'updated_at': obj.updated_at,
         }
 
@@ -248,3 +251,34 @@ class EnrollmentSettingsView(APIView):
         return Response(self._payload(obj))
 
     put = patch
+
+
+STAFF_SEARCH_MIN_LENGTH = 2
+
+
+class EnrollmentStaffSearchView(APIView):
+    """
+    Lead picker search. Filters active, non-student users in the database BEFORE paging, so staff are never pushed
+    off the page by matching students (the general users list pages first and includes students). Matches
+    username, first name, last name, "first last" and email, ignoring case. Admin / Super Admin only.
+    """
+    permission_classes = [EnrollmentAccess]
+
+    def get(self, request):
+        if not access.is_admin(request.user):
+            return Response({'detail': 'Only Admin or Super Admin can search staff.'}, status=403)
+        search = ' '.join((request.query_params.get('search') or '').split())
+        if len(search) < STAFF_SEARCH_MIN_LENGTH:
+            return Response({'detail': f'Type at least {STAFF_SEARCH_MIN_LENGTH} characters to search.'}, status=400)
+        qs = (get_user_model().objects
+              .filter(is_active=True).exclude(role__iexact='STUDENT')
+              .annotate(full_name=Concat('first_name', Value(' '), 'last_name', output_field=CharField()))
+              .filter(Q(username__icontains=search) | Q(first_name__icontains=search)
+                      | Q(last_name__icontains=search) | Q(full_name__icontains=search)
+                      | Q(email__icontains=search))
+              .order_by('first_name', 'last_name', 'username', 'id'))
+        paginator = api_settings.DEFAULT_PAGINATION_CLASS()
+        page = paginator.paginate_queryset(qs, request, view=self)
+        rows = [{'id': u.pk, 'name': (f"{u.first_name} {u.last_name}".strip() or u.username), 'username': u.username,
+                 'role': u.role, 'role_display': u.get_role_display()} for u in page]
+        return paginator.get_paginated_response(rows)

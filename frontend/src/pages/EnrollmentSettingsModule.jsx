@@ -47,8 +47,10 @@ const SettingsCard = ({ onSaved }) => {
     const [leads, setLeads] = useState([]);
     const [staffQuery, setStaffQuery] = useState('');
     const [staffResults, setStaffResults] = useState([]);
+    const [staffTotal, setStaffTotal] = useState(0);
     const [staffLoading, setStaffLoading] = useState(false);
-    const [staffError, setStaffError] = useState('');
+    const [staffError, setStaffError] = useState(''); // the request failed (shown in red)
+    const [staffNote, setStaffNote] = useState(''); // nobody matched / too short
     const [saving, setSaving] = useState(false);
     const [message, setMessage] = useState(null); // { kind, text }
 
@@ -77,26 +79,30 @@ const SettingsCard = ({ onSaved }) => {
     const searchStaff = async (e) => {
         e?.preventDefault();
         const q = staffQuery.trim();
+        setStaffError('');
+        setStaffNote('');
         if (q.length < MIN_SEARCH) {
-            setStaffError(`Type at least ${MIN_SEARCH} characters.`);
+            setStaffNote(`Type at least ${MIN_SEARCH} characters.`);
             return;
         }
         setStaffLoading(true);
-        setStaffError('');
         try {
             const res = await enrollmentApi.searchStaff(q);
-            const rows = (res.data?.results || res.data || []).filter((u) => u.is_active !== false && u.role !== 'STUDENT');
+            const rows = res.data?.results || [];
             setStaffResults(rows);
-            if (rows.length === 0) setStaffError('No active staff found.');
+            setStaffTotal(res.data?.count ?? rows.length);
+            if (rows.length === 0) setStaffNote('No active staff found.');
         } catch (err) {
-            setStaffError(errorText(err, 'Could not search staff.'));
+            setStaffResults([]);
+            setStaffTotal(0);
+            setStaffError(errorText(err, 'Could not search staff. Please try again.'));
         } finally {
             setStaffLoading(false);
         }
     };
 
     const addLead = (u) => {
-        if (!leads.some((l) => l.id === u.id)) setLeads([...leads, { id: u.id, name: userName(u), role: u.role, is_active: true }]);
+        if (!leads.some((l) => l.id === u.id)) setLeads([...leads, { id: u.id, name: u.name || userName(u), username: u.username, role: u.role, is_active: true }]);
     };
 
     const toggle = () => {
@@ -185,7 +191,7 @@ const SettingsCard = ({ onSaved }) => {
                     <div className="flex flex-wrap gap-2 min-h-[36px]">
                         {leads.map((l) => (
                             <span key={l.id} className={`inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1 rounded-lg border text-xs font-bold ${l.is_active === false ? 'bg-rose-50 border-rose-100 text-rose-700' : 'bg-indigo-50 border-indigo-100 text-indigo-700'}`}>
-                                {l.name}{l.is_active === false ? ' (inactive)' : ''}
+                                {l.name}{l.username ? <span className="font-medium opacity-70">@{l.username}</span> : null}{l.is_active === false ? ' (inactive)' : ''}
                                 <button onClick={() => setLeads(leads.filter((x) => x.id !== l.id))} className="p-0.5 rounded hover:bg-white/60" aria-label={`Remove ${l.name}`}>
                                     <X size={12} />
                                 </button>
@@ -208,18 +214,26 @@ const SettingsCard = ({ onSaved }) => {
                             {staffLoading ? '…' : 'Find'}
                         </button>
                     </form>
-                    {staffError && <p className="text-xs text-slate-500 mt-2">{staffError}</p>}
+                    {staffError && <p className="mt-2 p-2 rounded-lg bg-rose-50 border border-rose-100 text-xs text-rose-700" role="alert">{staffError}</p>}
+                    {staffNote && <p className="text-xs text-slate-500 mt-2">{staffNote}</p>}
                     {staffResults.length > 0 && (
                         <ul className="mt-2 max-h-48 overflow-y-auto border border-slate-100 rounded-xl divide-y divide-slate-50">
                             {staffResults.map((u) => (
                                 <li key={u.id} className="flex items-center justify-between px-3 py-2 text-sm">
-                                    <span><span className="font-semibold text-slate-800">{userName(u)}</span> <span className="text-xs text-slate-400">{u.role}</span></span>
+                                    <span className="min-w-0">
+                                        <span className="font-semibold text-slate-800">{u.name || userName(u)}</span>{' '}
+                                        <span className="text-xs text-slate-500">@{u.username}</span>{' '}
+                                        <span className="text-xs text-slate-400">· {u.role_display || u.role}</span>
+                                    </span>
                                     <button onClick={() => addLead(u)} disabled={leads.some((l) => l.id === u.id)} className="text-xs font-bold text-indigo-600 disabled:text-slate-300">
                                         {leads.some((l) => l.id === u.id) ? 'Added' : 'Add'}
                                     </button>
                                 </li>
                             ))}
                         </ul>
+                    )}
+                    {staffResults.length > 0 && staffTotal > staffResults.length && (
+                        <p className="text-xs text-slate-400 mt-1">Showing {staffResults.length} of {staffTotal}. Type more of the name to narrow the list.</p>
                     )}
                 </div>
             </div>

@@ -15,8 +15,8 @@ export const enrollmentApi = {
     start: (studentId) => api.post(`${W}start/`, { student_id: studentId }, opts),
     getSettings: () => api.get('enrollment/settings/', opts),
     saveSettings: (body) => api.patch('enrollment/settings/', body, opts),
-    // Existing Admin-only staff list (users/views.py UserViewSet), used to pick Academic Admin Leads
-    searchStaff: (search) => api.get('auth/management/users/', { ...opts, params: { search, page: 1 } }),
+    // Academic Admin Lead picker: active non-student staff, filtered on the server before paging (Admin only)
+    searchStaff: (search) => api.get('enrollment/staff/', { ...opts, params: { search } }),
 };
 
 export const errorText = (err, fallback = 'Something went wrong. Please try again.') => {
