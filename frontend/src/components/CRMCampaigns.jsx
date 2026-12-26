@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import api from '../api/axios';
 import { motion } from 'framer-motion';
-import { Plus, X, Search, BarChart, Calendar, DollarSign, Users, ExternalLink, Edit2, Trash2, Link, Upload, TrendingUp, CheckCircle, Clock, Download, ArrowUpDown, ChevronLeft, ChevronRight, Phone, Layers, Megaphone, CheckSquare, AlertCircle } from 'lucide-react';
+import { Plus, X, Search, BarChart, Calendar, DollarSign, Users, ExternalLink, Edit2, Trash2, Link, Upload, TrendingUp, CheckCircle, Clock, Download, ArrowUpDown, ChevronLeft, ChevronRight, Phone, Layers, Megaphone, CheckSquare, AlertCircle, UserPlus } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import TransferOwnershipOption from './TransferOwnershipOption';
 import { canTransferLeadOwnership, confirmOwnershipTransfer } from '../utils/leadOwnership';
@@ -138,6 +138,22 @@ const CRMCampaigns = ({ onLeadClick }) => {
     const [transferOwnership, setTransferOwnership] = useState(false);
     // Lead rows seen on any page, by id, so leads selected on other pages still show their name in the task modal
     const [leadCache, setLeadCache] = useState({});
+
+    // "Add Lead Manually" (Super Admin, Head - Sales, Sales Team Lead; the backend enforces it too)
+    const canAddManualLead = Boolean(authUser?.can_add_manual_lead);
+    const EMPTY_MANUAL_LEAD = {
+        section: '', campaign_id: '', first_name: '', last_name: '', country_code: '+91',
+        phone: '', email: '', city: '', course: '', assigned_to: '', note: ''
+    };
+    const [isManualLeadOpen, setIsManualLeadOpen] = useState(false);
+    const [manualLead, setManualLead] = useState(EMPTY_MANUAL_LEAD);
+    const [manualOptions, setManualOptions] = useState(null);
+    const [manualOptionsLoading, setManualOptionsLoading] = useState(false);
+    const [manualSaving, setManualSaving] = useState(false);
+    const [manualError, setManualError] = useState('');
+    const [manualResult, setManualResult] = useState(null);
+    const [manualDuplicate, setManualDuplicate] = useState(null); // 409 body: matched_field, crm_id, owner, deleted, can_view[, status, lead_id]
+    const [manualCcWarning, setManualCcWarning] = useState(null); // { fullNumber, cc } when the phone starts with the country code
 
     // Campaign Report States
     const [selectedReportCampaign, setSelectedReportCampaign] = useState(null);
@@ -711,6 +727,122 @@ const CRMCampaigns = ({ onLeadClick }) => {
                 }
             });
         });
+    };
+
+    // ---- Add Lead Manually ----
+    const loadManualLeadOptions = async (section) => {
+        setManualOptionsLoading(true);
+        setManualError('');
+        try {
+            const url = section
+                ? `crm/campaigns/add_lead_options/?lead_section=${encodeURIComponent(section)}`
+                : 'crm/campaigns/add_lead_options/';
+            const res = await api.get(url, { skipForbidden: true });
+            setManualOptions(res.data);
+            return res.data;
+        } catch (error) {
+            setManualError(error.response?.data?.error || error.response?.data?.section || 'Could not load the form options.');
+            return null;
+        } finally {
+            setManualOptionsLoading(false);
+        }
+    };
+
+    const applyManualSection = async (section) => {
+        // Changing the section clears the campaign and the BDE
+        setManualLead(prev => ({ ...prev, section, campaign_id: '', assigned_to: '' }));
+        if (!section) {
+            setManualOptions(prev => (prev ? { ...prev, campaigns: [], bdes: [], default_campaign_id: null } : prev));
+            return;
+        }
+        const data = await loadManualLeadOptions(section);
+        if (data?.default_campaign_id) {
+            setManualLead(prev => (prev.section === section ? { ...prev, campaign_id: String(data.default_campaign_id) } : prev));
+        }
+    };
+
+    const openManualLeadModal = async () => {
+        setManualLead(EMPTY_MANUAL_LEAD);
+        setManualResult(null);
+        setManualError('');
+        setManualDuplicate(null);
+        setManualCcWarning(null);
+        setManualOptions(null);
+        setIsManualLeadOpen(true);
+        const data = await loadManualLeadOptions('');
+        if (data?.locked_section) {
+            await applyManualSection(data.locked_section);
+        }
+    };
+
+    const closeManualLeadModal = () => {
+        setIsManualLeadOpen(false);
+        setManualResult(null);
+        setManualError('');
+        setManualDuplicate(null);
+        setManualCcWarning(null);
+    };
+
+    const selectedManualCampaign = (manualOptions?.campaigns || []).find(c => String(c.id) === String(manualLead.campaign_id));
+
+    // Phone starts with the selected country code (e.g. +44 and "44 7911..."): warn, never change the number.
+    // Skipped for +91, which already needs exactly 10 digits. Mirrors the backend: digits only, leading 0s dropped.
+    const manualCountryCodeWarning = () => {
+        const cc = (manualLead.country_code || '').replace(/[^\d]/g, '');
+        if (!cc || cc === '91') return null;
+        const national = (manualLead.phone || '').replace(/\D/g, '').replace(/^0+/, '');
+        if (!national.startsWith(cc)) return null;
+        return { fullNumber: `+${cc}${national}`, cc };
+    };
+
+    const handleManualLeadSave = async (e, { skipCountryCodeCheck = false } = {}) => {
+        if (e) e.preventDefault();
+        setManualError('');
+        setManualDuplicate(null);
+        if (!manualLead.section || !manualLead.campaign_id || !manualLead.first_name.trim() || !manualLead.country_code.trim() || !manualLead.phone.trim() || !manualLead.assigned_to) {
+            setManualError('Please fill in all required fields (*).');
+            return;
+        }
+        if (!skipCountryCodeCheck) {
+            const warning = manualCountryCodeWarning();
+            if (warning) {
+                setManualCcWarning(warning);
+                return;
+            }
+        }
+        setManualCcWarning(null);
+        setManualSaving(true);
+        try {
+            const { campaign_id, ...body } = manualLead;
+            const res = await api.post(`crm/campaigns/${campaign_id}/add_lead/`, body, { skipForbidden: true });
+            setManualResult(res.data);
+            fetchLeads();
+            fetchAssignedStats();
+        } catch (error) {
+            const data = error.response?.data;
+            if (error.response?.status === 409 && data) {
+                // Typed values stay in the form so the user can correct them
+                setManualDuplicate(data);
+            } else if (data && typeof data === 'object') {
+                const first = data.error || data.detail || Object.values(data).flat()[0];
+                setManualError(typeof first === 'string' ? first : 'Failed to add the lead.');
+            } else {
+                setManualError('Failed to add the lead.');
+            }
+        } finally {
+            setManualSaving(false);
+        }
+    };
+
+    // Opens the existing lead's detail view above this popup (the popup and its values stay as they are).
+    // GET students/{id}/ is checked by the backend again; the button is only shown when can_view is true.
+    const viewExistingLead = async (leadId) => {
+        try {
+            const res = await api.get(`students/${leadId}/`, { skipForbidden: true });
+            if (onLeadClick) onLeadClick(res.data);
+        } catch {
+            setManualError('You cannot open this lead.');
+        }
     };
 
     const handleBulkAssign = async () => {
@@ -1799,6 +1931,15 @@ const CRMCampaigns = ({ onLeadClick }) => {
                         </div>
 
                         <div className="flex items-center gap-2 flex-wrap">
+                            {activeTab === 'leads' && canAddManualLead && (
+                                <button
+                                    type="button"
+                                    onClick={openManualLeadModal}
+                                    className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl transition-colors shadow-xs"
+                                >
+                                    <UserPlus className="w-3.5 h-3.5" /> Add Lead Manually
+                                </button>
+                            )}
                             <button onClick={handleExportCSV} className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl transition-colors shadow-xs">
                                 <Download className="w-3.5 h-3.5 text-slate-500" /> Export CSV
                             </button>
@@ -1868,6 +2009,7 @@ const CRMCampaigns = ({ onLeadClick }) => {
                                         {selectedStageFilter === 'DUPLICATE' && (
                                             <th className="px-6 py-4 font-semibold">Original Assigned To</th>
                                         )}
+                                        <th className="px-6 py-4 font-semibold">Created By</th>
                                         <th className="px-6 py-4 font-semibold">Status</th>
                                         <th className="px-6 py-4 font-semibold">Available time</th>
                                         <th className="px-6 py-4 font-semibold cursor-pointer group" onClick={() => setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc')}>
@@ -1938,6 +2080,9 @@ const CRMCampaigns = ({ onLeadClick }) => {
                                                         )}
                                                     </td>
                                                 )}
+                                                <td className={`px-6 py-4 text-sm ${isDuplicate ? 'text-red-800' : 'text-slate-600'}`}>
+                                                    {lead.created_by_name || '-'}
+                                                </td>
                                                 <td className="px-6 py-4">
                                                     {(() => {
                                                         const displayStatus = isDuplicate ? 'DUPLICATE' : (
@@ -1997,7 +2142,7 @@ const CRMCampaigns = ({ onLeadClick }) => {
                                         );
                                     })}
                                     {sortedLeads.length === 0 && (
-                                        <tr><td colSpan={selectedStageFilter === 'DUPLICATE' ? 9 : 7} className="px-6 py-8 text-center text-slate-500">No leads found</td></tr>
+                                        <tr><td colSpan={selectedStageFilter === 'DUPLICATE' ? 10 : 9} className="px-6 py-8 text-center text-slate-500">No leads found</td></tr>
                                     )}
                                 </tbody>
                             </table>
@@ -2075,6 +2220,183 @@ const CRMCampaigns = ({ onLeadClick }) => {
                 {activeTab === 'campaigns' && renderCampaigns()}
                 {(activeTab === 'leads' || activeTab === 'assigned') && renderLeadsTable()}
             </div>
+
+            {/* Add Lead Manually Modal */}
+            {isManualLeadOpen && (() => {
+                const inputCls = 'w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500/20 outline-none text-sm disabled:opacity-60';
+                const labelCls = 'block text-xs font-semibold text-slate-600 mb-1';
+                const sectionLocked = Boolean(manualOptions?.locked_section);
+                const campaignsList = manualOptions?.campaigns || [];
+                const bdeList = manualOptions?.bdes || [];
+                const showAuto = Boolean(manualOptions?.can_auto_assign && selectedManualCampaign?.auto_assign_available);
+                const setField = (key) => (e) => {
+                    const value = e.target.value;
+                    setManualLead(prev => ({ ...prev, [key]: value }));
+                    // A changed number / email makes the last warning or duplicate result out of date
+                    if (key === 'phone' || key === 'country_code') setManualCcWarning(null);
+                    if (key === 'phone' || key === 'country_code' || key === 'email') setManualDuplicate(null);
+                };
+                const matchedLabel = {
+                    phone: 'this phone number',
+                    email: 'this email',
+                    phone_and_email: 'this phone number and email',
+                }[manualDuplicate?.matched_field] || 'these details';
+                return (
+                    <div className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                        <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="bg-white rounded-2xl shadow-xl w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
+                            <div className="px-6 py-4 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
+                                <h2 className="text-lg font-bold text-slate-800">Add Lead Manually</h2>
+                                <button type="button" onClick={closeManualLeadModal} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100">
+                                    <X className="w-5 h-5" />
+                                </button>
+                            </div>
+
+                            {manualResult ? (
+                                <div className="p-6 space-y-4">
+                                    <div className="flex items-center gap-2 text-emerald-700 font-semibold">
+                                        <CheckCircle className="w-5 h-5" /> Lead added
+                                    </div>
+                                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-sm space-y-1.5">
+                                        <div><span className="text-slate-500">CRM ID:</span> <strong className="font-mono">{manualResult.crm_id}</strong></div>
+                                        <div><span className="text-slate-500">Assigned BDE:</span> <strong>{manualResult.assigned_to_name || 'Unassigned'}</strong></div>
+                                        <div><span className="text-slate-500">Campaign:</span> {manualResult.campaign_name}</div>
+                                    </div>
+                                    <div className="flex justify-end gap-2">
+                                        <button type="button" onClick={openManualLeadModal} className="px-4 py-2 text-sm font-medium text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-xl hover:bg-indigo-100">Add another</button>
+                                        <button type="button" onClick={closeManualLeadModal} className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-xl hover:bg-indigo-700">Done</button>
+                                    </div>
+                                </div>
+                            ) : (
+                                <form onSubmit={handleManualLeadSave} className="p-6 space-y-3 overflow-y-auto">
+                                    <div>
+                                        <label className={labelCls}>Section *</label>
+                                        <select value={manualLead.section} onChange={(e) => applyManualSection(e.target.value)} disabled={sectionLocked || !manualOptions} className={inputCls} required>
+                                            {!sectionLocked && <option value="">Choose a section...</option>}
+                                            {(manualOptions?.sections || []).map(s => (
+                                                <option key={s.value} value={s.value}>{s.label}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className={labelCls}>Campaign *</label>
+                                        <select value={manualLead.campaign_id} onChange={(e) => setManualLead(prev => ({ ...prev, campaign_id: e.target.value, assigned_to: prev.assigned_to === 'auto' ? '' : prev.assigned_to }))} disabled={!manualLead.section || manualOptionsLoading} className={inputCls} required>
+                                            <option value="">{manualLead.section ? (campaignsList.length ? 'Choose a campaign...' : 'No active campaigns for this section') : 'Choose a section first'}</option>
+                                            {campaignsList.map(c => (
+                                                <option key={c.id} value={c.id}>{c.name} ({c.platform_display}){c.section === 'BOTH' ? ' · Both sections' : ''}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div>
+                                            <label className={labelCls}>First name *</label>
+                                            <input type="text" maxLength={50} value={manualLead.first_name} onChange={setField('first_name')} className={inputCls} required />
+                                        </div>
+                                        <div>
+                                            <label className={labelCls}>Last name</label>
+                                            <input type="text" maxLength={50} value={manualLead.last_name} onChange={setField('last_name')} className={inputCls} />
+                                        </div>
+                                    </div>
+                                    <div className="grid grid-cols-3 gap-3">
+                                        <div>
+                                            <label className={labelCls}>Country code *</label>
+                                            <input type="text" maxLength={5} value={manualLead.country_code} onChange={setField('country_code')} placeholder="+91" className={inputCls} required />
+                                        </div>
+                                        <div className="col-span-2">
+                                            <label className={labelCls}>Phone *</label>
+                                            <input id="manual-lead-phone" type="tel" maxLength={20} value={manualLead.phone} onChange={setField('phone')} placeholder="Number without country code" className={inputCls} required />
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className={labelCls}>Email</label>
+                                        <input type="email" value={manualLead.email} onChange={setField('email')} className={inputCls} />
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div>
+                                            <label className={labelCls}>City</label>
+                                            <input type="text" maxLength={50} value={manualLead.city} onChange={setField('city')} className={inputCls} />
+                                        </div>
+                                        <div>
+                                            <label className={labelCls}>Course</label>
+                                            <input type="text" maxLength={500} value={manualLead.course} onChange={setField('course')} className={inputCls} />
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label className={labelCls}>Assign to BDE *</label>
+                                        <select value={manualLead.assigned_to} onChange={setField('assigned_to')} disabled={!manualLead.section || manualOptionsLoading} className={inputCls} required>
+                                            <option value="">{manualLead.section ? 'Choose a BDE...' : 'Choose a section first'}</option>
+                                            {showAuto && <option value="auto">Auto-assign (campaign round-robin)</option>}
+                                            {bdeList.map(u => (
+                                                <option key={u.id} value={u.id}>{u.name}{u.sales_section === 'BOTH' ? ' (both sections)' : ''}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className={labelCls}>Note</label>
+                                        <textarea rows={2} maxLength={2000} value={manualLead.note} onChange={setField('note')} className={inputCls} />
+                                    </div>
+
+                                    {manualCcWarning && (
+                                        <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2.5 space-y-2">
+                                            <div className="flex items-start gap-2">
+                                                <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-amber-600" />
+                                                <span>
+                                                    The phone number starts with the country code +{manualCcWarning.cc}. It will be saved as{' '}
+                                                    <strong className="font-mono">{manualCcWarning.fullNumber}</strong>. Is this correct?
+                                                </span>
+                                            </div>
+                                            <div className="flex justify-end gap-2">
+                                                <button type="button" onClick={() => { setManualCcWarning(null); document.getElementById('manual-lead-phone')?.focus(); }} className="px-3 py-1.5 text-xs font-semibold text-amber-900 bg-white border border-amber-300 rounded-lg hover:bg-amber-100">Edit number</button>
+                                                <button type="button" disabled={manualSaving} onClick={() => handleManualLeadSave(null, { skipCountryCodeCheck: true })} className="px-3 py-1.5 text-xs font-semibold text-white bg-amber-600 rounded-lg hover:bg-amber-700 disabled:opacity-50">Save anyway</button>
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {manualDuplicate && (
+                                        <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2.5 space-y-1.5">
+                                            <div className="flex items-start gap-2 font-semibold">
+                                                <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-amber-600" />
+                                                <span>
+                                                    {manualDuplicate.deleted
+                                                        ? 'This lead was deleted. Contact a superadmin.'
+                                                        : `A lead with ${matchedLabel} already exists.`}
+                                                </span>
+                                            </div>
+                                            <div className="pl-6 text-xs space-y-0.5">
+                                                <div>CRM ID: <strong className="font-mono">{manualDuplicate.crm_id}</strong></div>
+                                                <div>Owner: <strong>{manualDuplicate.owner || 'Unassigned'}</strong></div>
+                                                {manualDuplicate.can_view && manualDuplicate.status && (
+                                                    <div>Status: <strong>{manualDuplicate.status}</strong></div>
+                                                )}
+                                                <div className="text-amber-700">Nothing was created. You can correct the details above.</div>
+                                            </div>
+                                            {manualDuplicate.can_view && manualDuplicate.lead_id && !manualDuplicate.deleted && (
+                                                <div className="flex justify-end">
+                                                    <button type="button" onClick={() => viewExistingLead(manualDuplicate.lead_id)} className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-white border border-indigo-200 rounded-lg hover:bg-indigo-50">
+                                                        <ExternalLink className="w-3.5 h-3.5" /> View existing lead
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {manualError && (
+                                        <div className="flex items-start gap-2 text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                                            <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" /> <span>{manualError}</span>
+                                        </div>
+                                    )}
+
+                                    <div className="flex justify-end gap-2 pt-2">
+                                        <button type="button" onClick={closeManualLeadModal} className="px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50">Cancel</button>
+                                        <button type="submit" disabled={manualSaving || manualOptionsLoading} className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-xl hover:bg-indigo-700 disabled:opacity-50">
+                                            {manualSaving ? 'Saving...' : 'Save Lead'}
+                                        </button>
+                                    </div>
+                                </form>
+                            )}
+                        </motion.div>
+                    </div>
+                );
+            })()}
 
             {/* Bulk Upload Modal */}
             {isUploadModalOpen && (

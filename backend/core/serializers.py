@@ -297,6 +297,10 @@ class StudentSerializer(serializers.ModelSerializer):
     status_category = serializers.SerializerMethodField()
     original_campaign_name = serializers.SerializerMethodField()
     original_assigned_bde = serializers.SerializerMethodField()
+    # Who typed the lead in by hand (Campaign "Add Lead Manually"). Read-only: the model field is
+    # editable=False, set only by crm.services.manual_lead; a value sent by a client is ignored.
+    created_by = serializers.PrimaryKeyRelatedField(read_only=True)
+    created_by_name = serializers.SerializerMethodField()
 
     # Resolved Lead Status metadata
     lead_status_display = serializers.SerializerMethodField()
@@ -391,6 +395,13 @@ class StudentSerializer(serializers.ModelSerializer):
         if obj.assigned_to:
             return f"{obj.assigned_to.first_name} {obj.assigned_to.last_name}".strip() or obj.assigned_to.username
         return None
+
+    def get_created_by_name(self, obj):
+        # No query when created_by_id is empty (almost every lead); StudentViewSet select_relates created_by
+        if not obj.created_by_id:
+            return None
+        creator = obj.created_by
+        return f"{creator.first_name} {creator.last_name}".strip() or creator.username
 
     def get_teacher_name(self, obj):
         if obj.batch and obj.batch.teacher:

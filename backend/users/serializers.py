@@ -11,11 +11,17 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ('id', 'username', 'email', 'first_name', 'last_name', 'role', 'sales_section', 'phone_number', 'password', 'permissions', 'teacher_batches_details', 'total_classes_conducted', 'lms_teacher_id', 'is_manager')
+        fields = ('id', 'username', 'email', 'first_name', 'last_name', 'role', 'sales_section', 'phone_number', 'password', 'permissions', 'teacher_batches_details', 'total_classes_conducted', 'lms_teacher_id', 'is_manager', 'can_add_manual_lead')
 
     teacher_batches_details = serializers.SerializerMethodField()
     total_classes_conducted = serializers.SerializerMethodField()
     is_manager = serializers.SerializerMethodField()
+    # Shows / hides the "Add Lead Manually" button only. The crm add_lead endpoint checks access on its own.
+    can_add_manual_lead = serializers.SerializerMethodField()
+
+    def get_can_add_manual_lead(self, obj):
+        from crm.utils import can_add_manual_campaign_lead
+        return can_add_manual_campaign_lead(obj)
 
     def get_is_manager(self, obj):
         if obj.role in ['ADMIN', 'SUPER_ADMIN']:

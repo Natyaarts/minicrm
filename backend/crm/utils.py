@@ -507,6 +507,48 @@ def is_sales_head(user) -> bool:
     return bool(department and 'sales' in (department.name or '').lower())
 
 
+def _sales_department_designation(user):
+    """(designation name lowercased, True if the HRMS department is a sales one) or (None, False)."""
+    try:
+        profile = user.hrms_profile
+    except Exception:  # RelatedObjectDoesNotExist: no HRMS profile
+        return None, False
+    designation = profile.designation
+    if not designation:
+        return None, False
+    department = profile.department or designation.department
+    in_sales = bool(department and 'sales' in (department.name or '').lower())
+    return (designation.name or '').lower(), in_sales
+
+
+def is_sales_team_lead(user) -> bool:
+    """
+    Sales Team Lead for the manual campaign lead feature: role SALES + HRMS department containing 'sales'
+    + job title containing 'team lead' (e.g. 'Sales - Team Lead'). Narrower than check_is_sales_manager.
+    """
+    if not user or not getattr(user, 'is_authenticated', False) or getattr(user, 'role', '') != 'SALES':
+        return False
+    title, in_sales = _sales_department_designation(user)
+    return bool(title and in_sales and 'team lead' in title)
+
+
+def is_manual_lead_sales_head(user) -> bool:
+    """Head - Sales for the manual campaign lead feature: role SALES and is_sales_head()."""
+    return getattr(user, 'role', '') == 'SALES' and is_sales_head(user)
+
+
+def can_add_manual_campaign_lead(user) -> bool:
+    """
+    Who may add a single lead by hand to a campaign (crm add_lead endpoint): Super Admin (role or Django
+    superuser), Head - Sales and Sales Team Lead. Everyone else, ADMIN, MARKETER and BDE included, is refused.
+    """
+    if not user or not getattr(user, 'is_authenticated', False):
+        return False
+    if getattr(user, 'is_superuser', False) or getattr(user, 'role', '') == 'SUPER_ADMIN':
+        return True
+    return is_manual_lead_sales_head(user) or is_sales_team_lead(user)
+
+
 
 
 def get_canonical_new_lead_stage():

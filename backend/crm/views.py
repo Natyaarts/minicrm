@@ -1488,6 +1488,45 @@ class CampaignViewSet(viewsets.ModelViewSet):
             'stages_breakdown': stages_data
         })
 
+    # ---- "Add Lead Manually" (Super Admin, Head - Sales, Sales Team Lead only) ----
+    # Both actions use the existing get_queryset() section scope. The form sends its section as
+    # ?lead_section= so get_queryset()'s own ?section= filter is not triggered.
+
+    @action(detail=False, methods=['get'], url_path='add_lead_options')
+    def add_lead_options(self, request):
+        from .utils import can_add_manual_campaign_lead
+        from .services.manual_lead import build_options, ManualLeadError
+        if not can_add_manual_campaign_lead(request.user):
+            return Response({'error': 'You do not have permission to add leads manually.'}, status=status.HTTP_403_FORBIDDEN)
+        try:
+            data = build_options(request.user, self.get_queryset(), request.query_params.get('lead_section'))
+        except ManualLeadError as exc:
+            return Response(exc.payload, status=exc.status)
+        return Response(data)
+
+    @action(detail=True, methods=['post'], url_path='add_lead')
+    def add_lead(self, request, pk=None):
+        from .utils import can_add_manual_campaign_lead
+        from .services.manual_lead import create_manual_lead, ManualLeadError
+        # Role first, so a refused user learns nothing about the campaign
+        if not can_add_manual_campaign_lead(request.user):
+            return Response({'error': 'You do not have permission to add leads manually.'}, status=status.HTTP_403_FORBIDDEN)
+        campaign = self.get_object()  # 404 outside the user's section scope
+        try:
+            student = create_manual_lead(request.user, campaign, request.data)
+        except ManualLeadError as exc:
+            return Response(exc.payload, status=exc.status)
+        owner = student.assigned_to
+        return Response({
+            'message': 'Lead added.',
+            'id': student.id,
+            'crm_id': student.crm_student_id,
+            'assigned_to': owner.id if owner else None,
+            'assigned_to_name': (owner.get_full_name() or owner.username) if owner else None,
+            'campaign_name': campaign.name,
+            'sales_section': student.sales_section,
+        }, status=status.HTTP_201_CREATED)
+
 
 import re
 

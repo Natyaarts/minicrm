@@ -707,7 +707,7 @@ class StudentViewSet(viewsets.ModelViewSet):
         qs = Student.objects.select_related(
             'user', 'program_type', 'sub_program', 'course', 'batch', 'batch__primary_mentor', 'batch__teacher',
             'campaign', 'assigned_to', 'duplicate_of',
-            'duplicate_of__campaign', 'duplicate_of__assigned_to'
+            'duplicate_of__campaign', 'duplicate_of__assigned_to', 'created_by'
         ).prefetch_related('dynamic_values__field', 'documents', 'transactions', 'monthly_payments').all()
 
 

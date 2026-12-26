@@ -2844,6 +2844,10 @@ const SalesModule = () => {
                                             <p className="text-[10px] text-slate-500 mb-0.5">Campaign</p>
                                             <p className="font-semibold text-xs text-purple-700">{selectedStudentProfile.campaign_name ? `📢 ${selectedStudentProfile.campaign_name}` : '-'}</p>
                                         </div>
+                                        <div>
+                                            <p className="text-[10px] text-slate-500 mb-0.5">Created By</p>
+                                            <p className="font-semibold text-xs text-slate-800">{selectedStudentProfile.created_by_name || '-'}</p>
+                                        </div>
                                     </div>
                                 </div>
 

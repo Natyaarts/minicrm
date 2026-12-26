@@ -195,6 +195,13 @@ class Student(models.Model):
     cre_update = models.TextField(blank=True, null=True, default='', help_text='Optional update or notes from Customer Relationship Executive (CRE)')
     preferred_contact_time = models.CharField(max_length=100, blank=True, default="",
         help_text="Lead's answer to 'When are you available to speak?' from the source sheet")
+    # Staff user who typed this lead in by hand (Campaign "Add Lead Manually", crm add_lead action only).
+    # null for every other source (imports, sheets, webhooks, forms) and for leads created before this field.
+    # editable=False keeps it out of every ModelSerializer (fields='__all__') and admin form: no client can set it.
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        editable=False, related_name='manually_created_leads',
+    )
 
     @classmethod
     def generate_next_crm_id(cls):

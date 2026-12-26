@@ -18,6 +18,8 @@ export const CLAIM_FIELDS = ['id', 'role', 'sales_section', 'permissions', 'is_m
 export const DISPLAY_FIELDS = [
     'username', 'email', 'first_name', 'last_name', 'phone_number',
     'teacher_batches_details', 'total_classes_conducted', 'lms_teacher_id',
+    // UI only (shows the Campaign "Add Lead Manually" button); the backend checks access on every request
+    'can_add_manual_lead',
 ];
 
 export class UserClaimsError extends Error {
